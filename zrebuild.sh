@@ -47,6 +47,7 @@ SSH_KEYS_CONTENT=""
 SSH_PORT="22"
 HOSTNAME_VAL=""
 DNS_INPUT=""
+HOST_DNS=""
 MINIMAL=0
 HOLD=0
 ACTION=""
@@ -803,38 +804,109 @@ collect_netconf() {
     (( ${#ifaces[@]} > 0 )) || die "未检测到默认路由网卡，无法采集网络指纹。"
 
     NET_RECORDS=()
-    local eth mac v4_addr v4_gw v6_addr v6_gw
+    local eth mac v4_line v4_addr v4_route_line v4_gw v4_mode
+    local all_v6_lines v6_line v6_addr v6_route_line v6_gw v6_mode route_src cand cand_addr mtu
     for eth in "${ifaces[@]}"; do
         [[ -r "/sys/class/net/${eth}/address" ]] || continue
         mac="$(tr '[:upper:]' '[:lower:]' <"/sys/class/net/${eth}/address")"
         [[ -n "${mac}" && "${mac}" != "00:00:00:00:00:00" ]] || continue
 
-        v4_addr="$(ip -4 -o addr show scope global dev "${eth}" 2>/dev/null | awk '{print $4; exit}' || true)"
-        v4_gw="$(ip -4 route show default dev "${eth}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' || true)"
-        [[ -z "${v4_gw}" ]] && v4_addr=""
+        v4_mode="none"
+        v4_line="$(ip -4 -o addr show scope global dev "${eth}" 2>/dev/null | head -n 1 || true)"
+        v4_addr="$(awk '{print $4; exit}' <<< "${v4_line}" || true)"
+        v4_route_line="$(ip -4 route show default dev "${eth}" 2>/dev/null | head -n 1 || true)"
+        v4_gw="$(awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' <<< "${v4_route_line}" || true)"
+        if [[ -z "${v4_gw}" || -z "${v4_addr}" ]]; then
+            v4_addr=""
+            v4_gw=""
+        else
+            if grep -qE '(^|[[:space:]])dynamic([[:space:]]|$)' <<< "${v4_line}" \
+                || grep -qE '(^|[[:space:]])proto[[:space:]]+dhcp([[:space:]]|$)' <<< "${v4_route_line}"; then
+                v4_mode="dhcp"
+            else
+                v4_mode="static"
+            fi
+        fi
 
-        local all_v6 route_src cand
-        all_v6="$(ip -6 -o addr show scope global dev "${eth}" 2>/dev/null | grep -v 'temporary' | awk '{print $4}' || true)"
-        v6_addr="$(head -n 1 <<< "${all_v6}" || true)"
+        v6_mode="none"
+        all_v6_lines="$(ip -6 -o addr show scope global dev "${eth}" 2>/dev/null | grep -v 'temporary' || true)"
+        v6_line="$(head -n 1 <<< "${all_v6_lines}" || true)"
+        v6_addr="$(awk '{print $4; exit}' <<< "${v6_line}" || true)"
         if [[ -n "${v6_addr}" ]]; then
             route_src="$(ip -6 route get 2001:4860:4860::8888 dev "${eth}" 2>/dev/null \
                 | awk '{for(i=1;i<=NF;i++) if($i=="src") {print $(i+1); exit}}' || true)"
             if [[ -n "${route_src}" ]]; then
                 while IFS= read -r cand; do
-                    [[ "${cand%%/*}" == "${route_src}" ]] && v6_addr="${cand}" && break
-                done <<< "${all_v6}"
+                    cand_addr="$(awk '{print $4; exit}' <<< "${cand}" || true)"
+                    if [[ "${cand_addr%%/*}" == "${route_src}" ]]; then
+                        v6_line="${cand}"
+                        v6_addr="${cand_addr}"
+                        break
+                    fi
+                done <<< "${all_v6_lines}"
             fi
         fi
-        v6_gw="$(ip -6 route show default dev "${eth}" 2>/dev/null | awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' || true)"
-        [[ -z "${v6_gw}" ]] && v6_addr=""
+        v6_route_line="$(ip -6 route show default dev "${eth}" 2>/dev/null | head -n 1 || true)"
+        v6_gw="$(awk '{for(i=1;i<=NF;i++) if($i=="via") {print $(i+1); exit}}' <<< "${v6_route_line}" || true)"
+        if [[ -z "${v6_gw}" || -z "${v6_addr}" ]]; then
+            v6_addr=""
+            v6_gw=""
+        else
+            if grep -qE '(^|[[:space:]])(dynamic|mngtmpaddr)([[:space:]]|$)' <<< "${v6_line}" \
+                || grep -qE '(^|[[:space:]])proto[[:space:]]+(ra|dhcp)([[:space:]]|$)' <<< "${v6_route_line}"; then
+                v6_mode="dhcp"
+            else
+                v6_mode="static"
+            fi
+        fi
+
+        mtu=""
+        if [[ -r "/sys/class/net/${eth}/mtu" ]]; then
+            mtu="$(tr -d '[:space:]' <"/sys/class/net/${eth}/mtu")"
+            if ! [[ "${mtu}" =~ ^[0-9]+$ ]] || (( mtu == 1500 || mtu < 576 || mtu > 9216 )); then
+                mtu=""
+            fi
+        fi
 
         if [[ -n "${v4_addr}" || -n "${v6_addr}" ]]; then
-            NET_RECORDS+=("${mac}|${v4_addr}|${v4_gw}|${v6_addr}|${v6_gw}")
-            info "采集网卡: ${eth} (${mac}) v4=${v4_addr:-无}/${v4_gw:-无} v6=${v6_addr:-无}/${v6_gw:-无}"
+            NET_RECORDS+=("${mac}|${v4_addr}|${v4_gw}|${v4_mode}|${v6_addr}|${v6_gw}|${v6_mode}|${mtu}")
+            local v4_desc="无" v6_desc="无" mtu_desc=""
+            [[ -n "${v4_addr}" ]] && v4_desc="${v4_addr}/${v4_gw} [${v4_mode}]"
+            [[ -n "${v6_addr}" ]] && v6_desc="${v6_addr}/${v6_gw} [${v6_mode}]"
+            [[ -n "${mtu}" ]] && mtu_desc=" mtu=${mtu}"
+            info "采集网卡: ${eth} (${mac}) v4=${v4_desc} v6=${v6_desc}${mtu_desc}"
         fi
     done
 
     (( ${#NET_RECORDS[@]} > 0 )) || die "未能采集到任何有效的 IPv4/IPv6 网络配置。"
+
+    # 采集原机非回环上游 DNS（供静态 IP 场景无 --dns 时继承）
+    HOST_DNS=""
+    local -a host_dns_arr=()
+    local rf ns existing_ns dup
+    for rf in /run/systemd/resolve/resolv.conf /etc/resolv.conf; do
+        [[ -r "${rf}" ]] || continue
+        while IFS= read -r ns; do
+            ns="${ns%%\%*}"
+            [[ -z "${ns}" ]] && continue
+            case "${ns}" in
+                127.*|0.0.0.0|::1|::) continue ;;
+            esac
+            is_valid_ip "${ns}" || continue
+            dup=false
+            for existing_ns in "${host_dns_arr[@]+"${host_dns_arr[@]}"}"; do
+                [[ "${existing_ns}" == "${ns}" ]] && dup=true && break
+            done
+            if ! ${dup}; then
+                host_dns_arr+=("${ns}")
+                (( ${#host_dns_arr[@]} >= 4 )) && break 2
+            fi
+        done < <(awk '/^[[:space:]]*nameserver[[:space:]]+/ {print $2}' "${rf}" 2>/dev/null || true)
+    done
+    if (( ${#host_dns_arr[@]} > 0 )); then
+        HOST_DNS="${host_dns_arr[*]}"
+        info "采集原机 DNS: ${HOST_DNS}"
+    fi
 }
 
 # ============================================================
@@ -1276,6 +1348,7 @@ TEST_TIMEOUT=5
 
 is_in_china="false"
 dns=""
+host_dns=""
 proxy=""
 
 if [ -f "${ENV_FILE}" ]; then
@@ -1284,6 +1357,8 @@ if [ -f "${ENV_FILE}" ]; then
     [ -n "${_v}" ] && is_in_china="${_v}"
     _v=$(sed -n "s/^dns='\(.*\)'$/\1/p" "${ENV_FILE}" | head -n 1)
     [ -n "${_v}" ] && dns="${_v}"
+    _v=$(sed -n "s/^host_dns='\(.*\)'$/\1/p" "${ENV_FILE}" | head -n 1)
+    [ -n "${_v}" ] && host_dns="${_v}"
     _v=$(sed -n "s/^proxy='\(.*\)'$/\1/p" "${ENV_FILE}" | head -n 1)
     [ -n "${_v}" ] && proxy="${_v}"
     unset _v
@@ -1484,6 +1559,14 @@ write_resolv_conf() {
         rm -f "${_tmp}"
         return 0
     fi
+    if [ -n "${host_dns}" ]; then
+        for _ns in ${host_dns}; do
+            echo "nameserver ${_ns}" >> "${_tmp}"
+        done
+        cat "${_tmp}" > /etc/resolv.conf
+        rm -f "${_tmp}"
+        return 0
+    fi
     if [ "${_has_v4}" = "1" ]; then
         echo "nameserver ${DEF_V4_DNS1}" >> "${_tmp}"
         echo "nameserver ${DEF_V4_DNS2}" >> "${_tmp}"
@@ -1512,7 +1595,7 @@ fi
 any_v4=0
 any_v6=0
 
-while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
+while IFS='|' read -r mac old_v4 old_v4_gw orig_m4 old_v6 old_v6_gw orig_m6 mtu; do
     [ -z "${mac}" ] && continue
     ethx=""
     ethx=$(wait_for_eth "${mac}" || true)
@@ -1522,30 +1605,27 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
     fi
 
     log "匹配到网卡 ${ethx} (MAC=${mac})"
+    if [ -n "${mtu}" ]; then
+        ip link set dev "${ethx}" mtu "${mtu}" 2>/dev/null || true
+        log "应用原机 MTU: ${mtu}"
+    fi
     ip link set dev "${ethx}" up 2>/dev/null || true
     record_state "${ethx}" "mac" "${mac}"
     record_state "${ethx}" "old_v4" "${old_v4}"
     record_state "${ethx}" "old_v4_gw" "${old_v4_gw}"
+    record_state "${ethx}" "orig_m4" "${orig_m4}"
     record_state "${ethx}" "old_v6" "${old_v6}"
     record_state "${ethx}" "old_v6_gw" "${old_v6_gw}"
+    record_state "${ethx}" "orig_m6" "${orig_m6}"
+    record_state "${ethx}" "mtu" "${mtu}"
 
-    # -------- IPv4 --------
+    # -------- IPv4（严格按原机采集模式优先）--------
     mode4="none"
     final_v4=""
     final_v4_gw=""
     if [ -n "${old_v4}" ] && [ -n "${old_v4_gw}" ]; then
-        log "尝试 DHCPv4..."
-        udhcpc -q -n -t 5 -T 3 -i "${ethx}" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
-        cur_v4=$(get_cur_v4_addr "${ethx}")
-        cur_v4_gw=$(get_cur_v4_gw "${ethx}")
-        if [ -n "${cur_v4}" ] && [ -n "${cur_v4_gw}" ] && test_v4_conn; then
-            log "DHCPv4 连通成功: ${cur_v4} via ${cur_v4_gw}"
-            mode4="dhcp"
-            final_v4="${cur_v4}"
-            final_v4_gw="${cur_v4_gw}"
-            any_v4=1
-        else
-            log "DHCPv4 未通过 (cur=${cur_v4:-无}, gw=${cur_v4_gw:-无})，回退静态 IPv4..."
+        if [ "${orig_m4}" = "static" ]; then
+            log "原机为静态 IPv4，直接应用静态配置: ${old_v4} via ${old_v4_gw}"
             if apply_static_v4 "${ethx}" "${old_v4}" "${old_v4_gw}" && test_v4_conn; then
                 log "静态 IPv4 连通成功: ${old_v4} via ${old_v4_gw}"
                 mode4="static"
@@ -1553,10 +1633,46 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
                 final_v4_gw="${old_v4_gw}"
                 any_v4=1
             else
-                log "IPv4 不通，清空 IPv4 配置以免阻塞下载。"
-                flush_v4 "${ethx}"
-                # 仍保留旧静态意图供最终 netplan 判断，但标记状态
-                mode4="none"
+                log "静态 IPv4 未通过，兜底尝试 DHCPv4..."
+                udhcpc -q -n -t 5 -T 3 -i "${ethx}" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+                cur_v4=$(get_cur_v4_addr "${ethx}")
+                cur_v4_gw=$(get_cur_v4_gw "${ethx}")
+                if [ -n "${cur_v4}" ] && [ -n "${cur_v4_gw}" ] && test_v4_conn; then
+                    log "兜底 DHCPv4 连通成功: ${cur_v4} via ${cur_v4_gw}"
+                    mode4="dhcp"
+                    final_v4="${cur_v4}"
+                    final_v4_gw="${cur_v4_gw}"
+                    any_v4=1
+                else
+                    log "IPv4 不通，清空 IPv4 配置以免阻塞下载。"
+                    flush_v4 "${ethx}"
+                    mode4="none"
+                fi
+            fi
+        else
+            log "原机为 DHCPv4，尝试按 MAC 获取 DHCPv4..."
+            udhcpc -q -n -t 5 -T 3 -i "${ethx}" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
+            cur_v4=$(get_cur_v4_addr "${ethx}")
+            cur_v4_gw=$(get_cur_v4_gw "${ethx}")
+            if [ -n "${cur_v4}" ] && [ -n "${cur_v4_gw}" ] && test_v4_conn; then
+                log "DHCPv4 连通成功: ${cur_v4} via ${cur_v4_gw}"
+                mode4="dhcp"
+                final_v4="${cur_v4}"
+                final_v4_gw="${cur_v4_gw}"
+                any_v4=1
+            else
+                log "DHCPv4 未通过 (cur=${cur_v4:-无}, gw=${cur_v4_gw:-无})，回退静态 IPv4..."
+                if apply_static_v4 "${ethx}" "${old_v4}" "${old_v4_gw}" && test_v4_conn; then
+                    log "静态 IPv4 连通成功: ${old_v4} via ${old_v4_gw}"
+                    mode4="static"
+                    final_v4="${old_v4}"
+                    final_v4_gw="${old_v4_gw}"
+                    any_v4=1
+                else
+                    log "IPv4 不通，清空 IPv4 配置以免阻塞下载。"
+                    flush_v4 "${ethx}"
+                    mode4="none"
+                fi
             fi
         fi
     fi
@@ -1564,35 +1680,15 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
     record_state "${ethx}" "addr4" "${final_v4}"
     record_state "${ethx}" "gw4" "${final_v4_gw}"
 
-    # -------- IPv6 --------
+    # -------- IPv6（严格按原机采集模式优先）--------
     mode6="none"
     final_v6=""
     final_v6_gw=""
     if [ -n "${old_v6}" ] && [ -n "${old_v6_gw}" ] && [ -d /proc/sys/net/ipv6/conf/"${ethx}" ]; then
-        log "尝试 IPv6 SLAAC/DHCPv6..."
-        sysctl -w "net.ipv6.conf.${ethx}.accept_ra=2" >/dev/null 2>&1 || true
-        sysctl -w "net.ipv6.conf.${ethx}.autoconf=1" >/dev/null 2>&1 || true
-        if command -v udhcpc6 >/dev/null 2>&1; then
-            timeout 8 udhcpc6 -q -n -i "${ethx}" >/dev/null 2>&1 || true
-        fi
-        _w=0
-        while [ "${_w}" -lt 8 ]; do
-            cur_v6=$(get_cur_v6_addr "${ethx}")
-            cur_v6_gw=$(get_cur_v6_gw "${ethx}")
-            [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && break
-            sleep 1
-            _w=$((_w + 1))
-        done
-        cur_v6=$(get_cur_v6_addr "${ethx}")
-        cur_v6_gw=$(get_cur_v6_gw "${ethx}")
-        if [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && test_v6_conn; then
-            log "IPv6 动态配置连通成功: ${cur_v6} via ${cur_v6_gw}"
-            mode6="dhcp"
-            final_v6="${cur_v6}"
-            final_v6_gw="${cur_v6_gw}"
-            any_v6=1
-        else
-            log "IPv6 动态未通过 (cur=${cur_v6:-无}, gw=${cur_v6_gw:-无})，回退静态 IPv6..."
+        if [ "${orig_m6}" = "static" ]; then
+            log "原机为静态 IPv6，直接应用静态配置: ${old_v6} via ${old_v6_gw}"
+            sysctl -w "net.ipv6.conf.${ethx}.accept_ra=0" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.${ethx}.autoconf=0" >/dev/null 2>&1 || true
             if apply_static_v6 "${ethx}" "${old_v6}" "${old_v6_gw}" && test_v6_conn; then
                 log "静态 IPv6 连通成功: ${old_v6} via ${old_v6_gw}"
                 mode6="static"
@@ -1600,9 +1696,70 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
                 final_v6_gw="${old_v6_gw}"
                 any_v6=1
             else
-                log "IPv6 不通，清空 IPv6 配置以免阻塞下载。"
-                flush_v6 "${ethx}"
-                mode6="none"
+                log "静态 IPv6 未通过，兜底尝试 IPv6 SLAAC/DHCPv6..."
+                sysctl -w "net.ipv6.conf.${ethx}.accept_ra=2" >/dev/null 2>&1 || true
+                sysctl -w "net.ipv6.conf.${ethx}.autoconf=1" >/dev/null 2>&1 || true
+                if command -v udhcpc6 >/dev/null 2>&1; then
+                    timeout 8 udhcpc6 -q -n -i "${ethx}" >/dev/null 2>&1 || true
+                fi
+                _w=0
+                while [ "${_w}" -lt 8 ]; do
+                    cur_v6=$(get_cur_v6_addr "${ethx}")
+                    cur_v6_gw=$(get_cur_v6_gw "${ethx}")
+                    [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && break
+                    sleep 1
+                    _w=$((_w + 1))
+                done
+                cur_v6=$(get_cur_v6_addr "${ethx}")
+                cur_v6_gw=$(get_cur_v6_gw "${ethx}")
+                if [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && test_v6_conn; then
+                    log "兜底 IPv6 动态配置连通成功: ${cur_v6} via ${cur_v6_gw}"
+                    mode6="dhcp"
+                    final_v6="${cur_v6}"
+                    final_v6_gw="${cur_v6_gw}"
+                    any_v6=1
+                else
+                    log "IPv6 不通，清空 IPv6 配置以免阻塞下载。"
+                    flush_v6 "${ethx}"
+                    mode6="none"
+                fi
+            fi
+        else
+            log "原机为动态 IPv6，尝试 SLAAC/DHCPv6..."
+            sysctl -w "net.ipv6.conf.${ethx}.accept_ra=2" >/dev/null 2>&1 || true
+            sysctl -w "net.ipv6.conf.${ethx}.autoconf=1" >/dev/null 2>&1 || true
+            if command -v udhcpc6 >/dev/null 2>&1; then
+                timeout 8 udhcpc6 -q -n -i "${ethx}" >/dev/null 2>&1 || true
+            fi
+            _w=0
+            while [ "${_w}" -lt 8 ]; do
+                cur_v6=$(get_cur_v6_addr "${ethx}")
+                cur_v6_gw=$(get_cur_v6_gw "${ethx}")
+                [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && break
+                sleep 1
+                _w=$((_w + 1))
+            done
+            cur_v6=$(get_cur_v6_addr "${ethx}")
+            cur_v6_gw=$(get_cur_v6_gw "${ethx}")
+            if [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && test_v6_conn; then
+                log "IPv6 动态配置连通成功: ${cur_v6} via ${cur_v6_gw}"
+                mode6="dhcp"
+                final_v6="${cur_v6}"
+                final_v6_gw="${cur_v6_gw}"
+                any_v6=1
+            else
+                log "IPv6 动态未通过 (cur=${cur_v6:-无}, gw=${cur_v6_gw:-无})，回退静态 IPv6..."
+                if apply_static_v6 "${ethx}" "${old_v6}" "${old_v6_gw}" && test_v6_conn; then
+                    log "静态 IPv6 连通成功: ${old_v6} via ${old_v6_gw}"
+                    mode6="static"
+                    final_v6="${old_v6}"
+                    final_v6_gw="${old_v6_gw}"
+                    any_v6=1
+                else
+                    log "IPv6 不通，清空 IPv6 配置以免阻塞下载。"
+                    flush_v6 "${ethx}"
+                    mode6="none"
+                fi
             fi
         fi
     fi
@@ -1692,6 +1849,7 @@ username="root"
 ssh_port="22"
 hostname=""
 dns=""
+host_dns=""
 proxy=""
 hold="0"
 # shellcheck disable=SC1090
@@ -2389,14 +2547,57 @@ write_netplan_iface() {
     _m6="$5"
     _a6="$6"
     _g6="$7"
+    _mtu="${8:-}"
 
     _name="zrebuild${_idx}"
     _idx=$((_idx + 1))
+
+    _eff_dns=""
+    if [ -n "${dns:-}" ]; then
+        _eff_dns="${dns}"
+    elif [ "${_m4}" = "static" ] || [ "${_m6}" = "static" ]; then
+        for _ns in ${host_dns:-}; do
+            case "${_ns}" in
+                *:*)
+                    if [ "${_m6}" != "none" ]; then
+                        _eff_dns="${_eff_dns} ${_ns}"
+                    fi
+                    ;;
+                *)
+                    if [ "${_m4}" != "none" ]; then
+                        _eff_dns="${_eff_dns} ${_ns}"
+                    fi
+                    ;;
+            esac
+        done
+        _eff_dns=$(printf '%s' "${_eff_dns}" | sed 's/^ *//')
+        if [ -z "${_eff_dns}" ]; then
+            if [ "${is_in_china:-false}" = "true" ]; then
+                if [ "${_m4}" = "static" ]; then
+                    _eff_dns="${_eff_dns} 223.5.5.5 119.29.29.29"
+                fi
+                if [ "${_m6}" = "static" ]; then
+                    _eff_dns="${_eff_dns} 2400:3200::1 2402:4e00::"
+                fi
+            else
+                if [ "${_m4}" = "static" ]; then
+                    _eff_dns="${_eff_dns} 1.1.1.1 8.8.8.8"
+                fi
+                if [ "${_m6}" = "static" ]; then
+                    _eff_dns="${_eff_dns} 2606:4700:4700::1111 2001:4860:4860::8888"
+                fi
+            fi
+            _eff_dns=$(printf '%s' "${_eff_dns}" | sed 's/^ *//')
+        fi
+    fi
 
     {
         echo "    ${_name}:"
         echo "      match:"
         echo "        macaddress: \"${_mac}\""
+        if [ -n "${_mtu}" ]; then
+            echo "      mtu: ${_mtu}"
+        fi
         if [ "${_m4}" = "dhcp" ]; then
             echo "      dhcp4: true"
             echo "      dhcp-identifier: mac"
@@ -2435,10 +2636,10 @@ write_netplan_iface() {
             fi
         fi
 
-        if [ -n "${dns:-}" ]; then
+        if [ -n "${_eff_dns}" ]; then
             echo "      nameservers:"
             echo "        addresses:"
-            for _ns in ${dns}; do
+            for _ns in ${_eff_dns}; do
                 echo "          - ${_ns}"
             done
         fi
@@ -2457,32 +2658,45 @@ if [ -d /dev/netconf ]; then
         _m6=$(cat "${_dir}/mode6" 2>/dev/null || echo "none")
         _a6=$(cat "${_dir}/addr6" 2>/dev/null || true)
         _g6=$(cat "${_dir}/gw6" 2>/dev/null || true)
+        _mtu=$(cat "${_dir}/mtu" 2>/dev/null || true)
         if [ "${_m4}" = "none" ] && [ "${_m6}" = "none" ]; then
+            _om4=$(cat "${_dir}/orig_m4" 2>/dev/null || echo "none")
+            _om6=$(cat "${_dir}/orig_m6" 2>/dev/null || echo "none")
             _ov4=$(cat "${_dir}/old_v4" 2>/dev/null || true)
             _og4=$(cat "${_dir}/old_v4_gw" 2>/dev/null || true)
             _ov6=$(cat "${_dir}/old_v6" 2>/dev/null || true)
             _og6=$(cat "${_dir}/old_v6_gw" 2>/dev/null || true)
-            if [ -n "${_ov4}" ] && [ -n "${_og4}" ]; then
+            if [ "${_om4}" = "dhcp" ]; then
+                _m4="dhcp"
+            elif [ -n "${_ov4}" ] && [ -n "${_og4}" ]; then
                 _m4="static"; _a4="${_ov4}"; _g4="${_og4}"
             fi
-            if [ -n "${_ov6}" ] && [ -n "${_og6}" ]; then
+            if [ "${_om6}" = "dhcp" ]; then
+                _m6="dhcp"
+            elif [ -n "${_ov6}" ] && [ -n "${_og6}" ]; then
                 _m6="static"; _a6="${_ov6}"; _g6="${_og6}"
             fi
             if [ "${_m4}" != "none" ] || [ "${_m6}" != "none" ]; then
-                warn "网卡 ${_mac} initrd 探测未记录有效模式，已回退使用原系统静态配置兜底。"
+                warn "网卡 ${_mac} initrd 探测未记录有效模式，已按原机采集模式回退兜底。"
             fi
         fi
-        write_netplan_iface "${_mac}" "${_m4}" "${_a4}" "${_g4}" "${_m6}" "${_a6}" "${_g6}"
+        write_netplan_iface "${_mac}" "${_m4}" "${_a4}" "${_g4}" "${_m6}" "${_a6}" "${_g6}" "${_mtu}"
         _wrote_np=1
     done
 fi
 
 if [ "${_wrote_np}" -eq 0 ] && [ -f /configs/net.conf ]; then
-    while IFS='|' read -r _mac _o4 _og4 _o6 _og6; do
+    while IFS='|' read -r _mac _o4 _og4 _om4 _o6 _og6 _om6 _mtu; do
         [ -z "${_mac}" ] && continue
-        _m4="none"; [ -n "${_o4}" ] && _m4="static"
-        _m6="none"; [ -n "${_o6}" ] && _m6="static"
-        write_netplan_iface "${_mac}" "${_m4}" "${_o4}" "${_og4}" "${_m6}" "${_o6}" "${_og6}"
+        _m4="${_om4:-none}"
+        if [ "${_m4}" = "none" ] && [ -n "${_o4}" ] && [ -n "${_og4}" ]; then
+            _m4="static"
+        fi
+        _m6="${_om6:-none}"
+        if [ "${_m6}" = "none" ] && [ -n "${_o6}" ] && [ -n "${_og6}" ]; then
+            _m6="static"
+        fi
+        write_netplan_iface "${_mac}" "${_m4}" "${_o4}" "${_og4}" "${_m6}" "${_o6}" "${_og6}" "${_mtu}"
     done < /configs/net.conf
 fi
 
@@ -2657,6 +2871,7 @@ build_custom_initrd() {
         printf 'ssh_port=%s\n' "$(shell_quote "${SSH_PORT}")"
         printf 'hostname=%s\n' "$(shell_quote "${HOSTNAME_VAL}")"
         printf 'dns=%s\n' "$(shell_quote "${DNS_INPUT}")"
+        printf 'host_dns=%s\n' "$(shell_quote "${HOST_DNS}")"
         printf 'proxy=%s\n' "$(shell_quote "${PROXY}")"
         printf 'minimal=%s\n' "$(shell_quote "${MINIMAL}")"
         printf 'hold=%s\n' "$(shell_quote "${HOLD}")"
