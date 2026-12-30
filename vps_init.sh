@@ -13,6 +13,7 @@ SSH_PORT=""
 TIMEZONE="Asia/Shanghai"
 DOMAIN=""
 PROXY_HTTP=""
+# shellcheck disable=SC2034  # 保留以兼容现有 vps_config.sh 中的 profile 定义
 AREA="VPS"
 DNS_PRIMARY="1.1.1.1"
 DNS_SECONDARY="8.8.4.4"
@@ -43,7 +44,7 @@ profile_common() {
 ID="$(id -u)"
 OSName="$(awk -F'"' '/^NAME=/ {print $2}' /etc/os-release | awk '{print $1}')"
 OSVersion="$(awk -F'"' '/VERSION_ID=/ {print $2}' /etc/os-release)"
-Separator="$(printf '%*s' 50 | tr ' ' '*')"
+Separator="$(printf '%*s' 50 '' | tr ' ' '*')"
 SELECTED_PROFILE=""
 USER_HOME=""
 
@@ -75,7 +76,7 @@ SelectProfile() {
             i=$((i + 1))
         done
         local choice
-        read -p "Enter number or name [1]: " choice
+        read -rp "Enter number or name [1]: " choice
         choice="${choice:-1}"
         if [[ "${choice}" =~ ^[0-9]+$ ]]; then
             SELECTED_PROFILE="${PROFILES[$((choice - 1))]:-}"
@@ -135,15 +136,25 @@ OS() {
 }
 
 Hostname() {
-    # 修改服务器名称
+    # 修改服务器名称（校验格式 + 幂等更新 /etc/hosts）
     echo "=> Change hostname"
     printf "Please input new hostname: "
-    read opt
+    read -r opt
+
+    if [[ -z "${opt}" ]] || (( ${#opt} > 64 )) || \
+        ! [[ "${opt}" =~ ^[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?(\.[a-zA-Z0-9]([a-zA-Z0-9-]{0,61}[a-zA-Z0-9])?)*$ ]]; then
+        echo "ERROR: Invalid hostname '${opt}' (RFC 1123, length <= 64)."
+        return 1
+    fi
 
     hostname "${opt}"
-    echo "${opt}" > /etc/hostname
+    printf '%s\n' "${opt}" > /etc/hostname
     hostnamectl set-hostname "${opt}"   # u18 or later command
-    echo "127.0.0.1       ${opt}" >> /etc/hosts
+    if grep -q '^127\.0\.1\.1' /etc/hosts 2>/dev/null; then
+        sed -i "s/^127\.0\.1\.1.*/127.0.1.1\t${opt}/" /etc/hosts
+    else
+        printf '127.0.1.1\t%s\n' "${opt}" >> /etc/hosts
+    fi
 }
 
 WriteSudoersLine() {
@@ -320,16 +331,16 @@ SSH() {
 }
 
 Update() {
-    # 更新系统及安装必要的应用
+    # 更新系统及安装必要的应用（非交互，保留 net-tools）
     echo "=> Update system & install necessary packages"
-    apt -y update
-    apt -y upgrade
+    DEBIAN_FRONTEND=noninteractive apt -y update
+    DEBIAN_FRONTEND=noninteractive apt -y upgrade
 
-    apt -y install sudo wget curl traceroute nmap whois git tmux htop
-    apt -y install mtr dnsutils hping3
-    apt -y install net-tools rsync psmisc tree cron
-    apt -y install screen zsh vim bc jq mosh file
-    apt -y install systemd-timesyncd
+    DEBIAN_FRONTEND=noninteractive apt -y install sudo wget curl traceroute nmap whois git tmux htop
+    DEBIAN_FRONTEND=noninteractive apt -y install mtr dnsutils hping3
+    DEBIAN_FRONTEND=noninteractive apt -y install net-tools rsync psmisc tree cron
+    DEBIAN_FRONTEND=noninteractive apt -y install screen zsh vim bc jq mosh file
+    DEBIAN_FRONTEND=noninteractive apt -y install systemd-timesyncd
     timedatectl set-ntp true
     systemctl restart systemd-timesyncd
 }
@@ -359,8 +370,10 @@ Disable_Resolve() {
     fi
     resolv_file="/etc/resolv.conf"
     {
-        echo "#domain ${DOMAIN}"
-        echo "search ${DOMAIN}"
+        if [[ -n "${DOMAIN}" ]]; then
+            echo "#domain ${DOMAIN}"
+            echo "search ${DOMAIN}"
+        fi
         echo "nameserver ${DNS_PRIMARY}"
         [[ -n "${DNS_SECONDARY}" ]] && echo "nameserver ${DNS_SECONDARY}"
     } > "${resolv_file}"
@@ -502,7 +515,7 @@ Docker() {
     usermod -aG docker "${ADMIN_USER}"
 
     if [[ -n "${PROXY_HTTP}" ]]; then
-        read -p "=> Setup Docker => Set proxies? === (y/No) " opt
+        read -rp "=> Setup Docker => Set proxies? === (y/No) " opt
         case "${opt}" in
             y|yes) Docker_Proxy ;;
         esac
@@ -522,7 +535,7 @@ SetupUserEnv() {
     # 对用户 ADMIN_USER 的环境进行配置
     echo "=> Setup ${ADMIN_USER} env"
 
-    read -p "=> Setup git global? === (y/No) " opt
+    read -rp "=> Setup git global? === (y/No) " opt
     if [[ "${opt}" = "y" ]] || [[ "${opt}" = "yes" ]]; then
         git config --global user.email "${GIT_EMAIL}"
         git config --global user.name "${GIT_NAME}"
@@ -531,7 +544,7 @@ SetupUserEnv() {
         git config --global push.default matching
     fi
 
-    read -p "=> Setup .ssh/authorized_keys? === (y/No) " opt
+    read -rp "=> Setup .ssh/authorized_keys? === (y/No) " opt
     if [[ "${opt}" = "y" ]] || [[ "${opt}" = "yes" ]]; then
         mkdir -p "${USER_HOME}/.ssh"
         chmod 700 "${USER_HOME}/.ssh"
@@ -566,8 +579,8 @@ Verify() {
     sudo sysctl net.ipv4.tcp_available_congestion_control
     sudo lsmod | grep bbr || true
     echo "======"
-    sudo netstat -lntp
-    sudo netstat -lnup
+    sudo ss -lntp
+    sudo ss -lnup
     echo "======"
     if [ -x /usr/sbin/ufw ]; then
         echo "UFW Status:"
@@ -672,32 +685,32 @@ while [[ "${MAX}" -gt 0 ]]; do
     echo "${Separator}"
 
     printf "Choice: "
-    read opt
+    read -r opt
 
     case "${opt}" in
     1)
         Root
         OS
 
-        read -p "=== Run User? === (y/No) " opt
+        read -rp "=== Run User? === (y/No) " opt
         case "${opt}" in y|yes) User ;; esac
 
-        read -p "=== Run SSH? === (y/No) " opt
+        read -rp "=== Run SSH? === (y/No) " opt
         case "${opt}" in y|yes) SSH ;; esac
 
-        read -p "=== Run Update? === (y/No) " opt
+        read -rp "=== Run Update? === (y/No) " opt
         case "${opt}" in y|yes) Update ;; esac
 
-        read -p "=== Run UFW? === (y/No) " opt
+        read -rp "=== Run UFW? === (y/No) " opt
         case "${opt}" in y|yes) UFW ;; esac
 
-        read -p "=== Run TZ? === (y/No) " opt
+        read -rp "=== Run TZ? === (y/No) " opt
         case "${opt}" in y|yes) TZ ;; esac
 
-        read -p "=== Run BBR? === (y/No) " opt
+        read -rp "=== Run BBR? === (y/No) " opt
         case "${opt}" in y|yes) BBR ;; esac
 
-        read -p "=== Run fail2ban? === (y/No) " opt
+        read -rp "=== Run fail2ban? === (y/No) " opt
         case "${opt}" in y|yes) F2B ;; esac
         ;;
     2)
@@ -713,19 +726,19 @@ while [[ "${MAX}" -gt 0 ]]; do
     4)
         Root
         OS
-        read -p "=== Enable rc.local? === (y/No) " opt
+        read -rp "=== Enable rc.local? === (y/No) " opt
         case "${opt}" in y|yes) Enable_RC_Local ;; esac
 
-        read -p "=== Disable systemd-resolve? === (y/No) " opt
+        read -rp "=== Disable systemd-resolve? === (y/No) " opt
         case "${opt}" in y|yes) Disable_Resolve ;; esac
 
-        read -p "=== Set Journal? === (y/No) " opt
+        read -rp "=== Set Journal? === (y/No) " opt
         case "${opt}" in y|yes) Set_Journal ;; esac
 
-        read -p "=== Change sudoers options? === (y/No) " opt
+        read -rp "=== Change sudoers options? === (y/No) " opt
         case "${opt}" in y|yes) Modify_Sudoers ;; esac
 
-        read -p "=== Set ping permission? === (y/No) " opt
+        read -rp "=== Set ping permission? === (y/No) " opt
         case "${opt}" in y|yes) Set_Ping ;; esac
         ;;
     5)
