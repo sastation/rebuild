@@ -1883,9 +1883,7 @@ if [ ! -b "/dev/${P1}" ] || [ ! -b "/dev/${P2}" ] || [ ! -b "/dev/${P3}" ]; then
     die "新建分区设备节点未就绪: ${P1} ${P2} ${P3}"
 fi
 
-if ${IS_EFI}; then
-    mkfs.vfat -F 32 -n EFI "/dev/${P1}" >/dev/null
-else
+if ! ${IS_EFI}; then
     dd if=/dev/zero of="/dev/${P1}" bs=1M count=1 2>/dev/null || true
 fi
 mkfs.ext4 -F -L installer "/dev/${P3}" >/dev/null
@@ -1940,6 +1938,18 @@ info "镜像分区探测结果: os=${os_part} boot=${boot_part:-无} efi=${efi_p
 
 os_uuid=$(blkid -o value -s UUID "${os_part}" 2>/dev/null || true)
 os_label=$(blkid -o value -s LABEL "${os_part}" 2>/dev/null || true)
+
+if ${IS_EFI}; then
+    efi_uuid=""
+    if [ -n "${efi_part}" ]; then
+        efi_uuid=$(blkid -o value -s UUID "${efi_part}" 2>/dev/null | tr -d '-' || true)
+    fi
+    if printf '%s' "${efi_uuid}" | grep -qE '^[0-9A-Fa-f]{8}$'; then
+        mkfs.vfat -F 32 -n EFI -i "${efi_uuid}" "/dev/${P1}" >/dev/null
+    else
+        mkfs.vfat -F 32 -n EFI "/dev/${P1}" >/dev/null
+    fi
+fi
 
 # 使用目标系统自带的 mkfs.ext4 格式化根分区 P2，避免 Alpine e2fsprogs 新特性导致 GRUB 报错
 info "调用目标系统自带 mkfs.ext4 格式化 /dev/${P2} ..."
@@ -2502,6 +2512,15 @@ if ${IS_EFI}; then
     fi
 else
     chroot /os grub-install --target=i386-pc "/dev/${DISK}"
+fi
+
+# 按新分区表与新 /etc/fstab 重建全部内核的 initramfs（消除 dracut/initramfs-tools 残留旧镜像 UUID）
+if chroot /os sh -c 'command -v update-initramfs >/dev/null 2>&1'; then
+    info "正在按新分区配置重建 initramfs..."
+    chroot /os update-initramfs -u -k all
+elif chroot /os sh -c 'command -v dracut >/dev/null 2>&1'; then
+    info "正在按新分区配置重建 initramfs (dracut)..."
+    chroot /os dracut --regenerate-all --force
 fi
 
 chroot /os update-grub
