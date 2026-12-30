@@ -522,8 +522,8 @@ Docker() {
         esac
     fi
 
-    docker pull linuxserver/smokeping || true
-    docker pull ubuntu || true
+    # docker pull linuxserver/smokeping || true
+    # docker pull ubuntu || true
     docker pull alpine || true
 }
 
