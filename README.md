@@ -10,7 +10,8 @@
   - **PTUUID 锁盘与可逆引导**：按分区表 ID 唯一锁定主盘防盘符漂移；通过 UEFI `BootNext` 或 BIOS `custom.cfg` + `grub-reboot` 一次性引导，重启前可随时执行 `reset` 彻底撤销。
   - **统一 Netplan**：Debian 与 Ubuntu 均统一使用 `netplan.io` + `systemd-networkd` + `systemd-resolved`，按 `match.macaddress` 匹配并启用 `dhcp-identifier: mac`（不写 `set-name`），兼容家庭静态 DHCP 租约与公网 `on-link` 静态路由。
   - **Debian 标准内核**：统一安装 `linux-image-<amd64|arm64>`，避免 `cloud` 内核在 VMware / 物理机 / ARM 上掉驱动或黑屏。
-  - **区域分流与临时代理**：自动识别国内/海外并选择镜像源（国内默认 `mirror.nju.edu.cn`）；`--proxy` 全链路透传（含 Alpine `modloop` 与 `chroot` `apt`），装机完成后不在新系统持久化。
+  - **区域分流、APT 源解耦与临时代理**：国内装机期底座/云镜像默认 `mirror.nju.edu.cn`，且 `chroot` 装包临时加速后自动还原为官方源；如需国内日常 APT 源，可通过 `--apt-mirror <简写|主机名>` 切换；`--proxy` 全链路透传（含 Alpine `modloop` 与 `chroot` `apt`），装机完成后不在新系统持久化。
+  - **默认 Swapfile**：装完自动使用 `dd` 创建 `256MB` `/swapfile`（权限 `600`）并写入 `/etc/fstab`，支持 `--swap <MB>` 调整大小或 `--swap 0` 关闭。
   - **与 `vps_init.sh` 无缝衔接**：清理 Ubuntu `60-cloudimg-settings.conf` 与 `cloud-init`，SSH 配置写入低优先级 `/etc/ssh/sshd_config.d/99-zrebuild.conf`（默认 22 端口不写 `Port` 行），并禁用 `ssh.socket` 切回 `ssh.service`。
   - **调试与可观测**：实时双写进度至 `/dev/console` 与 `/var/log/zrebuild.log`；支持 `--hold 1`（仅进 Alpine 应急 SSH 不动盘）与 `--hold 2`（装完保留 `/os` 不自动重启）。
 
@@ -22,7 +23,8 @@ sudo ./zrebuild.sh
 
 # 有参直跑
 sudo ./zrebuild.sh debian 13 --ssh-key github:<user> --proxy http://proxy.lan:8080
-sudo ./zrebuild.sh ubuntu 24.04 --minimal --mirror mirrors.sjtug.sjtu.edu.cn
+sudo ./zrebuild.sh debian 13 --apt-mirror aliyun --swap 512
+sudo ./zrebuild.sh ubuntu 24.04 --minimal --apt-mirror tuna --swap 0
 
 # 重启前撤销重装引导与临时文件
 sudo ./zrebuild.sh reset
@@ -38,11 +40,25 @@ sudo ./zrebuild.sh reset
 | `--ssh-port <port>` | SSH 监听端口，`1..65535`（默认 `22`） |
 | `--hostname <host>` | 主机名（RFC 1123，长度 ≤ 64） |
 | `--dns <servers>` | 自定义 DNS（逗号或空格分隔的 IPv4 / IPv6 地址） |
-| `--mirror <host>` | 镜像站主机名（不含协议和路径，如 `mirrors.sjtug.sjtu.edu.cn`） |
+| `--mirror <host>` | 装机期镜像站主机名（控制 Alpine / Cloud Image，不含协议和路径，如 `mirrors.sjtug.sjtu.edu.cn`） |
+| `--apt-mirror <src>` | 新系统 APT 源简写（见下表）或完整主机名；默认保留官方源（国内未指定时装机期临时加速后还原） |
+| `--swap <MB>` | 新系统 `/swapfile` 大小（MB），`0` 表示不创建（默认 `256`） |
 | `--proxy <url>` | HTTP/HTTPS 代理地址（如 `http://proxy.lan:8080`，仅装机期生效） |
 | `--img <url>` | 自定义 Debian / Ubuntu `qcow2` / `img` 直链兜底 |
 | `--minimal` | 仅 Ubuntu 生效，使用 minimal 云镜像 |
 | `--hold <1\|2>` | `1`：仅进 Alpine 应急 SSH 不动盘；`2`：装完保留 `/os` 不自动重启 |
+
+#### `--apt-mirror` 内置简写
+
+| 简写 | 映射镜像主机名 |
+|---|---|
+| `aliyun` | `mirrors.aliyun.com` |
+| `tencent` | `mirrors.cloud.tencent.com` |
+| `tuna` / `tsinghua` | `mirrors.tuna.tsinghua.edu.cn` |
+| `ustc` | `mirrors.ustc.edu.cn` |
+| `bfsu` | `mirrors.bfsu.edu.cn` |
+| `nju` | `mirror.nju.edu.cn` |
+| `official` | 保留官方默认源 |
 
 > 第三方重装参考：
 > - 源自 `bin456789/reinstall`：`https://raw.githubusercontent.com/bin456789/reinstall/refs/heads/main/reinstall.sh`

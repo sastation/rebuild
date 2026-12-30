@@ -35,7 +35,10 @@ CODENAME=""
 IMG_URL=""
 CUSTOM_IMG_URL=""
 MIRROR=""
+APT_MIRROR_INPUT=""
+APT_MIRROR=""
 PROXY=""
+SWAP_MB="256"
 USERNAME="root"
 PASSWORD=""
 PASSWORD_GENERATED=false
@@ -107,7 +110,10 @@ usage() {
   --ssh-port <port>      SSH 监听端口，1..65535（默认: 22）
   --hostname <host>      主机名（RFC 1123，长度 <= 64）
   --dns <servers>        自定义 DNS（逗号或空格分隔的 IPv4/IPv6 地址）
-  --mirror <host>        镜像站主机名（不含协议和路径，如 mirrors.sjtug.sjtu.edu.cn）
+  --mirror <host>        装机期镜像站主机名（控制 Alpine/Cloud Image，不含协议和路径）
+  --apt-mirror <src>     新系统 APT 源简写（aliyun|tencent|tuna|tsinghua|ustc|bfsu|nju|official）
+                         或镜像站主机名（默认保留官方源；国内无指定时装机期临时加速后还原）
+  --swap <MB>            新系统 /swapfile 大小，单位 MB，填 0 不创建（默认: 256）
   --proxy <url>          HTTP/HTTPS 代理地址（如 http://proxy.lan:8080，仅装机期生效）
   --img <url>            自定义 Debian/Ubuntu qcow2/img 直链兜底
   --minimal              仅 Ubuntu 生效，使用 minimal 云镜像
@@ -186,6 +192,34 @@ validate_mirror() {
         || die "非法镜像站主机名: '${m}'（仅填写主机名，不含协议或路径，例如 mirrors.sjtug.sjtu.edu.cn）"
     [[ "${m}" =~ ^[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}$ ]] \
         || die "非法镜像站主机名: '${m}'"
+}
+
+resolve_and_validate_apt_mirror() {
+    local raw="$1"
+    if [[ -z "${raw}" ]]; then
+        APT_MIRROR=""
+        return 0
+    fi
+    local lc="${raw,,}"
+    case "${lc}" in
+        aliyun)        APT_MIRROR="mirrors.aliyun.com" ;;
+        tencent)       APT_MIRROR="mirrors.cloud.tencent.com" ;;
+        tuna|tsinghua) APT_MIRROR="mirrors.tuna.tsinghua.edu.cn" ;;
+        ustc)          APT_MIRROR="mirrors.ustc.edu.cn" ;;
+        bfsu)          APT_MIRROR="mirrors.bfsu.edu.cn" ;;
+        nju)           APT_MIRROR="mirror.nju.edu.cn" ;;
+        official)      APT_MIRROR="" ;;
+        *)
+            validate_mirror "${raw}"
+            APT_MIRROR="${raw}"
+            ;;
+    esac
+}
+
+validate_swap() {
+    if ! [[ "$1" =~ ^[0-9]+$ ]] || (( 10#$1 > 65536 )); then
+        die "非法 --swap 大小: '$1'（需为 0..65536 的整数 MB，0 表示不创建）"
+    fi
 }
 
 validate_proxy() {
@@ -422,6 +456,24 @@ parse_args() {
                 MIRROR="${1#*=}"
                 shift
                 ;;
+            --apt-mirror)
+                require_opt_val "$1" "$#"
+                APT_MIRROR_INPUT="$2"
+                shift 2
+                ;;
+            --apt-mirror=*)
+                APT_MIRROR_INPUT="${1#*=}"
+                shift
+                ;;
+            --swap)
+                require_opt_val "$1" "$#"
+                SWAP_MB="$2"
+                shift 2
+                ;;
+            --swap=*)
+                SWAP_MB="${1#*=}"
+                shift
+                ;;
             --proxy)
                 require_opt_val "$1" "$#"
                 PROXY="$2"
@@ -547,12 +599,19 @@ interactive_wizard() {
 
     echo ""
     read -r -p "HTTP/HTTPS 代理（如 http://proxy.lan:8080，留空不使用，仅装机期生效）: " PROXY
-    read -r -p "国内/自定义镜像站主机名（留空自动判断）: " MIRROR
+    read -r -p "装机期镜像站主机名（留空自动判断）: " MIRROR
+    read -r -p "新系统 APT 源（aliyun/tencent/tuna/ustc/bfsu/nju 或主机名，留空保留官方源）: " APT_MIRROR_INPUT
+    read -r -p "新系统 Swapfile 大小 MB（填 0 不创建）[256]: " SWAP_MB
+    SWAP_MB="${SWAP_MB:-256}"
     read -r -p "自定义 DNS（逗号或空格分隔，留空自动）: " DNS_INPUT
 
     local min_tag=""
     if [[ "${MINIMAL}" -eq 1 ]]; then
         min_tag=" (minimal)"
+    fi
+    local swap_desc="禁用"
+    if [[ "${SWAP_MB}" =~ ^[0-9]+$ ]] && (( 10#${SWAP_MB} > 0 )); then
+        swap_desc="${SWAP_MB} MB (/swapfile)"
     fi
     echo ""
     echo "----------------------- 配置摘要 -----------------------"
@@ -568,7 +627,9 @@ interactive_wizard() {
     fi
     echo "  SSH 端口   : ${SSH_PORT}"
     echo "  代理地址   : ${PROXY:-无}"
-    echo "  镜像站     : ${MIRROR:-自动}"
+    echo "  装机镜像站 : ${MIRROR:-自动}"
+    echo "  新系统 APT : ${APT_MIRROR_INPUT:-官方默认源}"
+    echo "  Swapfile   : ${swap_desc}"
     echo "  自定义 DNS : ${DNS_INPUT:-自动}"
     echo "--------------------------------------------------------"
     warn "重装过程会在重启进入 Alpine 后清空系统盘！"
@@ -589,6 +650,8 @@ validate_args() {
     validate_hostname "${HOSTNAME_VAL}"
     validate_dns "${DNS_INPUT}"
     validate_mirror "${MIRROR}"
+    resolve_and_validate_apt_mirror "${APT_MIRROR_INPUT}"
+    validate_swap "${SWAP_MB}"
     validate_proxy "${PROXY}"
     validate_hold "${HOLD}"
     validate_img_url "${CUSTOM_IMG_URL}"
@@ -1608,6 +1671,8 @@ distro=""
 deb_arch=""
 img_url=""
 mirror=""
+apt_mirror=""
+swap_mb="256"
 is_in_china="false"
 is_virt="false"
 main_disk_id=""
@@ -2006,19 +2071,28 @@ if ${IS_EFI}; then
     printf 'UUID=%s /boot/efi vfat umask=0077 0 1\n' "${new_efi_uuid}" >> /os/etc/fstab
 fi
 
-# 软件源替换（deb822 与旧格式兼容）
-replace_apt_sources() {
-    if [ -z "${mirror:-}" ] && [ "${is_in_china:-false}" != "true" ]; then
-        return 0
-    fi
-    _m="${mirror:-mirror.nju.edu.cn}"
-    info "替换软件源镜像为: ${_m}"
+# 软件源替换（装机源与新系统 APT 源解耦；国内未指定 apt_mirror 时临时加速并在收尾还原官方源）
+APT_TEMP_REPLACED=false
+APT_BAK_DIR="/tmp/apt-sources-orig"
+
+apt_source_files() {
     if [ "${distro}" = "debian" ]; then
-        for _f in \
+        printf '%s\n' \
             /os/etc/apt/mirrors/debian.list \
             /os/etc/apt/mirrors/debian-security.list \
             /os/etc/apt/sources.list.d/debian.sources \
-            /os/etc/apt/sources.list; do
+            /os/etc/apt/sources.list
+    else
+        printf '%s\n' \
+            /os/etc/apt/sources.list.d/ubuntu.sources \
+            /os/etc/apt/sources.list
+    fi
+}
+
+apply_apt_mirror_host() {
+    _m="$1"
+    if [ "${distro}" = "debian" ]; then
+        for _f in $(apt_source_files); do
             [ -f "${_f}" ] || continue
             sed -i \
                 -e "s|http://deb\.debian\.org/debian-security|https://${_m}/debian-security|g" \
@@ -2032,7 +2106,7 @@ replace_apt_sources() {
     else
         _u_path="ubuntu"
         [ "${deb_arch}" = "arm64" ] && _u_path="ubuntu-ports"
-        for _f in /os/etc/apt/sources.list.d/ubuntu.sources /os/etc/apt/sources.list; do
+        for _f in $(apt_source_files); do
             [ -f "${_f}" ] || continue
             sed -i \
                 -e "s|http://archive\.ubuntu\.com/ubuntu|https://${_m}/ubuntu|g" \
@@ -2043,6 +2117,34 @@ replace_apt_sources() {
                 -e "s|https://security\.ubuntu\.com/ubuntu|https://${_m}/${_u_path}|g" \
                 "${_f}"
         done
+    fi
+}
+
+replace_apt_sources() {
+    if [ -n "${apt_mirror:-}" ]; then
+        info "将新系统 APT 源替换为: ${apt_mirror}"
+        apply_apt_mirror_host "${apt_mirror}"
+    elif [ "${is_in_china:-false}" = "true" ]; then
+        _tmp_m="${mirror:-mirror.nju.edu.cn}"
+        info "国内装机期临时使用 ${_tmp_m} 加速 apt 安装（收尾后还原官方源）..."
+        rm -rf "${APT_BAK_DIR}"
+        for _f in $(apt_source_files); do
+            [ -f "${_f}" ] || continue
+            _rel="${_f#/os/}"
+            mkdir -p "${APT_BAK_DIR}/$(dirname "${_rel}")"
+            cp -a "${_f}" "${APT_BAK_DIR}/${_rel}"
+        done
+        apply_apt_mirror_host "${_tmp_m}"
+        APT_TEMP_REPLACED=true
+    fi
+}
+
+restore_apt_sources_if_temp() {
+    if ${APT_TEMP_REPLACED} && [ -d "${APT_BAK_DIR}" ]; then
+        cp -a "${APT_BAK_DIR}/." /os/
+        rm -rf "${APT_BAK_DIR}"
+        find /os/var/lib/apt/lists -maxdepth 1 -type f -delete 2>/dev/null || true
+        info "已还原新系统 APT 源为官方默认源。"
     fi
 }
 
@@ -2142,6 +2244,9 @@ else
         fi
     fi
 fi
+
+# 所有 chroot_apt 操作完成后，如曾临时加速则还原为官方源
+restore_apt_sources_if_temp
 
 # 主机名配置（未指定且镜像内为空时兜底为发行版名）
 _target_host="${hostname:-}"
@@ -2397,6 +2502,16 @@ if ${SWAP_CREATED} && [ -f /os/swapfile ]; then
     rm -f /os/swapfile
 fi
 
+# 创建新系统正式 /swapfile（默认 256MB，swap_mb=0 跳过）
+if [ "${swap_mb:-256}" -gt 0 ]; then
+    info "正在为新系统创建 /swapfile (${swap_mb}MB)..."
+    dd if=/dev/zero of=/os/swapfile bs=1M count="${swap_mb}" status=none 2>/dev/null \
+        || dd if=/dev/zero of=/os/swapfile bs=1M count="${swap_mb}"
+    chmod 600 /os/swapfile
+    mkswap /os/swapfile >/dev/null
+    printf '/swapfile none swap sw 0 0\n' >> /os/etc/fstab
+fi
+
 # --hold 2：保留 /os 挂载，不重启
 if [ "${hold:-0}" = "2" ]; then
     info "--hold 2 生效：安装已完成，/os 仍保持挂载供人工检查，未执行自动重启。"
@@ -2458,6 +2573,8 @@ build_custom_initrd() {
         printf 'deb_arch=%s\n' "$(shell_quote "${DEB_ARCH}")"
         printf 'img_url=%s\n' "$(shell_quote "${IMG_URL}")"
         printf 'mirror=%s\n' "$(shell_quote "${MIRROR}")"
+        printf 'apt_mirror=%s\n' "$(shell_quote "${APT_MIRROR}")"
+        printf 'swap_mb=%s\n' "$(shell_quote "${SWAP_MB}")"
         printf 'is_in_china=%s\n' "$(shell_quote "${IS_IN_CHINA}")"
         printf 'is_virt=%s\n' "$(shell_quote "${IS_VIRT}")"
         printf 'main_disk_id=%s\n' "$(shell_quote "${MAIN_DISK_ID}")"
@@ -2682,7 +2799,13 @@ print_final_summary() {
     echo "  目标系统 : ${DISTRO} ${RELEASEVER} (${CODENAME}) ${DEB_ARCH}"
     echo "  主盘指纹 : /dev/${MAIN_DISK_NAME} (PTUUID=${MAIN_DISK_ID})"
     echo "  用户名   : ${USERNAME}"
+    local swap_desc="禁用"
+    if (( SWAP_MB > 0 )); then
+        swap_desc="${SWAP_MB} MB (/swapfile)"
+    fi
     echo "  SSH 端口 : ${SSH_PORT}"
+    echo "  APT 源   : ${APT_MIRROR:-官方默认源}"
+    echo "  Swapfile : ${swap_desc}"
     if [[ -n "${SSH_KEYS_CONTENT}" ]]; then
         echo "  登录方式 : SSH 公钥（已禁用密码登录）"
     elif ${PASSWORD_GENERATED}; then
