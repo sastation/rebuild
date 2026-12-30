@@ -1,21 +1,52 @@
 # Debian/Ubuntu  初始化套件
 
 
-## 一键重装系统（DD系统）
+## 一键重装系统（`zrebuild.sh`）
+
+单文件自包含的 Debian / Ubuntu 一键重装脚本，走 **Alpine RAMFS + 官方 Cloud Image（`qcow2` 文件复制部署）**路线，零外部脚本依赖：
+
+- **支持系统与环境**：Debian `12` / `13`（及未来新版本/代号）、Ubuntu `24.04` / `26.04`（含 `--minimal` 及未来新版本/代号）；`x86_64`（`amd64`）/ `aarch64`（`arm64`）；UEFI / Legacy BIOS（GRUB2）；内存 ≥ `512MB`。
+- **核心特性**：
+  - **PTUUID 锁盘与可逆引导**：按分区表 ID 唯一锁定主盘防盘符漂移；通过 UEFI `BootNext` 或 BIOS `custom.cfg` + `grub-reboot` 一次性引导，重启前可随时执行 `reset` 彻底撤销。
+  - **统一 Netplan**：Debian 与 Ubuntu 均统一使用 `netplan.io` + `systemd-networkd` + `systemd-resolved`，按 `match.macaddress` 匹配并启用 `dhcp-identifier: mac`（不写 `set-name`），兼容家庭静态 DHCP 租约与公网 `on-link` 静态路由。
+  - **Debian 标准内核**：统一安装 `linux-image-<amd64|arm64>`，避免 `cloud` 内核在 VMware / 物理机 / ARM 上掉驱动或黑屏。
+  - **区域分流与临时代理**：自动识别国内/海外并选择镜像源（国内默认 `mirror.nju.edu.cn`）；`--proxy` 全链路透传（含 Alpine `modloop` 与 `chroot` `apt`），装机完成后不在新系统持久化。
+  - **与 `vps_init.sh` 无缝衔接**：清理 Ubuntu `60-cloudimg-settings.conf` 与 `cloud-init`，SSH 配置写入低优先级 `/etc/ssh/sshd_config.d/99-zrebuild.conf`（默认 22 端口不写 `Port` 行），并禁用 `ssh.socket` 切回 `ssh.service`。
+  - **调试与可观测**：实时双写进度至 `/dev/console` 与 `/var/log/zrebuild.log`；支持 `--hold 1`（仅进 Alpine 应急 SSH 不动盘）与 `--hold 2`（装完保留 `/os` 不自动重启）。
+
+### 用法示例
 
 ```bash
-# Debian 专用，支持在 debian/ubuntu 中重新安装纯净 debian
-./zdebian.sh
+# 无参进入交互向导
+sudo ./zrebuild.sh
 
-# 源自 bin456789/reinstall
-# https://raw.githubusercontent.com/bin456789/reinstall/refs/heads/main/reinstall.sh
-./reinstall.sh
+# 有参直跑
+sudo ./zrebuild.sh debian 13 --ssh-key github:<user> --proxy http://proxy.lan:8080
+sudo ./zrebuild.sh ubuntu 24.04 --minimal --mirror mirrors.sjtug.sjtu.edu.cn
 
-# 源自 leitbogioro/Tools
-# https://raw.githubusercontent.com/leitbogioro/Tools/refs/heads/master/Linux_reinstall/InstallNET.sh
-./reinstallNET.sh
-
+# 重启前撤销重装引导与临时文件
+sudo ./zrebuild.sh reset
 ```
+
+### 常用参数
+
+| 参数 | 说明 |
+|---|---|
+| `--username <name>` | 目标系统用户名（默认 `root`） |
+| `--password <pass>` | 登录密码（未指定 `--ssh-key` 时生效；默认生成 16 位随机强密码） |
+| `--ssh-key <key>` | 公钥串 / 本地文件 / `github:<user>` / `http(s)` URL（指定后禁用密码登录） |
+| `--ssh-port <port>` | SSH 监听端口，`1..65535`（默认 `22`） |
+| `--hostname <host>` | 主机名（RFC 1123，长度 ≤ 64） |
+| `--dns <servers>` | 自定义 DNS（逗号或空格分隔的 IPv4 / IPv6 地址） |
+| `--mirror <host>` | 镜像站主机名（不含协议和路径，如 `mirrors.sjtug.sjtu.edu.cn`） |
+| `--proxy <url>` | HTTP/HTTPS 代理地址（如 `http://proxy.lan:8080`，仅装机期生效） |
+| `--img <url>` | 自定义 Debian / Ubuntu `qcow2` / `img` 直链兜底 |
+| `--minimal` | 仅 Ubuntu 生效，使用 minimal 云镜像 |
+| `--hold <1\|2>` | `1`：仅进 Alpine 应急 SSH 不动盘；`2`：装完保留 `/os` 不自动重启 |
+
+> 第三方重装参考：
+> - 源自 `bin456789/reinstall`：`https://raw.githubusercontent.com/bin456789/reinstall/refs/heads/main/reinstall.sh`
+> - 源自 `leitbogioro/Tools`：`https://raw.githubusercontent.com/leitbogioro/Tools/refs/heads/master/Linux_reinstall/InstallNET.sh`
 
 
 ## Debian/Ubuntu  初始化脚本
@@ -25,6 +56,7 @@
 
 | 文件 | 用途 | 公开性 |
 |---|---|---|
+| `zrebuild.sh` | Debian/Ubuntu 单文件一键重装脚本（Alpine RAMFS + Cloud Image） | 公开 |
 | `vps_init.sh` | 主初始化模板：多 profile、用户创建、SSH 加固、防火墙、BBR、fail2ban 等 | 公开 |
 | `vps_generate.sh` | 生成器：从配置源生成单文件 `vps_deploy.sh` | 公开 |
 | `vps_config.sh.example` | 配置源示例（复制为 `vps_config.sh` 填入真实值） | 公开 |
