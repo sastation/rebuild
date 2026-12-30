@@ -2619,20 +2619,26 @@ write_netplan_iface() {
             echo "      dhcp6: false"
         fi
 
-        if [ "${_m4}" = "static" ] && [ -n "${_a4}" ] || [ "${_m6}" = "static" ] && [ -n "${_a6}" ]; then
+        if { [ "${_m4}" = "static" ] && [ -n "${_a4}" ]; } || { [ "${_m6}" = "static" ] && [ -n "${_a6}" ]; }; then
             echo "      addresses:"
-            [ "${_m4}" = "static" ] && [ -n "${_a4}" ] && echo "        - ${_a4}"
-            [ "${_m6}" = "static" ] && [ -n "${_a6}" ] && echo "        - ${_a6}"
-            echo "      routes:"
-            if [ "${_m4}" = "static" ] && [ -n "${_g4}" ]; then
-                echo "        - to: default"
-                echo "          via: ${_g4}"
-                echo "          on-link: true"
+            if [ "${_m4}" = "static" ] && [ -n "${_a4}" ]; then
+                echo "        - ${_a4}"
             fi
-            if [ "${_m6}" = "static" ] && [ -n "${_g6}" ]; then
-                echo "        - to: default"
-                echo "          via: ${_g6}"
-                echo "          on-link: true"
+            if [ "${_m6}" = "static" ] && [ -n "${_a6}" ]; then
+                echo "        - ${_a6}"
+            fi
+            if { [ "${_m4}" = "static" ] && [ -n "${_g4}" ]; } || { [ "${_m6}" = "static" ] && [ -n "${_g6}" ]; }; then
+                echo "      routes:"
+                if [ "${_m4}" = "static" ] && [ -n "${_g4}" ]; then
+                    echo "        - to: default"
+                    echo "          via: ${_g4}"
+                    echo "          on-link: true"
+                fi
+                if [ "${_m6}" = "static" ] && [ -n "${_g6}" ]; then
+                    echo "        - to: default"
+                    echo "          via: ${_g6}"
+                    echo "          on-link: true"
+                fi
             fi
         fi
 
