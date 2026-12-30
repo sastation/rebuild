@@ -158,6 +158,8 @@ cp vps_config.sh.example vps_config.sh   # 编辑填入真实值
 | `/etc/ssh/sshd_config.d/90-vps-init.conf` | SSH 服务端配置（PermitRootLogin、UseDNS） |
 | `/etc/apt/apt.conf.d/90-proxy.conf` | APT 代理（Family 环境） |
 | `/etc/fail2ban/jail.d/90-vps-sshd.local` | fail2ban SSH 防护（banaction=ufw、ignoreip） |
+| `/etc/fail2ban/fail2ban.d/90-vps-ipv6.local` | fail2ban IPv6 支持（allowipv6=auto） |
+| `/etc/systemd/journald.conf.d/90-vps-journal.conf` | Journal 日志上限与保留期（SystemMaxUse、MaxRetentionSec） |
 
 
 ### 隐私与安全
