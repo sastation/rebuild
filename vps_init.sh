@@ -47,6 +47,7 @@ OSVersion="$(awk -F'"' '/VERSION_ID=/ {print $2}' /etc/os-release)"
 Separator="$(printf '%*s' 50 '' | tr ' ' '*')"
 SELECTED_PROFILE=""
 USER_HOME=""
+CURRENT_USER="$(id -un)"
 
 # ============================================================
 # Functions
@@ -527,13 +528,8 @@ Docker() {
 }
 
 SetupUserEnv() {
-    # 防止 root 误跑把用户配置写入 /root
-    if [[ "${ID}" -eq 0 ]]; then
-        echo "ERROR: Please run option 6 as '${ADMIN_USER}', not root."
-        return 1
-    fi
-    # 对用户 ADMIN_USER 的环境进行配置
-    echo "=> Setup ${ADMIN_USER} env"
+    # 对当前用户环境进行配置（root 运行时配置 root，用户运行时配置该用户）
+    echo "=> Setup ${CURRENT_USER} env"
 
     read -rp "=> Setup git global? === (y/No) " opt
     if [[ "${opt}" = "y" ]] || [[ "${opt}" = "yes" ]]; then
@@ -546,11 +542,11 @@ SetupUserEnv() {
 
     read -rp "=> Setup .ssh/authorized_keys? === (y/No) " opt
     if [[ "${opt}" = "y" ]] || [[ "${opt}" = "yes" ]]; then
-        mkdir -p "${USER_HOME}/.ssh"
-        chmod 700 "${USER_HOME}/.ssh"
+        mkdir -p "${HOME}/.ssh"
+        chmod 700 "${HOME}/.ssh"
         for key in "${SSH_AUTHORIZED_KEYS[@]}"; do
-            grep -qF "${key}" "${USER_HOME}/.ssh/authorized_keys" 2>/dev/null && continue
-            echo "${key}" >> "${USER_HOME}/.ssh/authorized_keys"
+            grep -qF "${key}" "${HOME}/.ssh/authorized_keys" 2>/dev/null && continue
+            echo "${key}" >> "${HOME}/.ssh/authorized_keys"
         done
     fi
 
@@ -678,7 +674,7 @@ while [[ "${MAX}" -gt 0 ]]; do
     echo "* 5. Setup fail2ban"
     echo ""
     echo "*** Local Permission"
-    echo "* 6. Setup environment of ${ADMIN_USER}"
+    echo "* 6. Setup environment of ${CURRENT_USER}"
     echo "* 7. Verify ENV"
     echo ""
     echo "* Q: Quit"

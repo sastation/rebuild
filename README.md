@@ -117,7 +117,7 @@ cp vps_config.sh.example vps_config.sh   # 编辑填入真实值
 
 ```
 选项 1 → First-time system setup（批量执行：用户、SSH、更新、防火墙、时区、BBR、fail2ban）
-选项 6 → 配置 ADMIN_USER 的 git / SSH 公钥 / 环境
+选项 6 → 配置当前用户（运行用户）的 git / SSH 公钥 / 环境
 选项 7 → 验证配置
 ```
 
@@ -137,7 +137,7 @@ cp vps_config.sh.example vps_config.sh   # 编辑填入真实值
 
 | 选项 | 功能 |
 |---|---|
-| 6. Setup environment | 配置 ADMIN_USER 的 git、SSH 公钥、开发环境 |
+| 6. Setup environment | 配置当前用户（运行用户）的 git、SSH 公钥、开发环境 |
 | 7. Verify ENV | 查看系统版本、BBR 状态、防火墙、端口监听 |
 
 ### 配置管理

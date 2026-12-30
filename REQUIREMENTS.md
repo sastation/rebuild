@@ -90,8 +90,9 @@
   - **Ping**：为 `/bin/ping` 授予 `cap_net_raw` 权限。
 
 - **FR-2.5 用户环境配置（菜单 6，本地权限）**
+  - 目标是**当前运行用户**（root 运行时配置 root，普通用户运行时配置该用户），而非 `ADMIN_USER`；`ADMIN_USER` 仅用于系统初始化（FR-2.1 User）。
   - 可选配置 Git 全局信息（用户名、邮箱、编辑器等）。
-  - 可选写入 `ADMIN_USER` 的 `~/.ssh/authorized_keys`（来自 `SSH_AUTHORIZED_KEYS`）。
+  - 可选写入**当前用户**的 `~/.ssh/authorized_keys`（来自 `SSH_AUTHORIZED_KEYS`）。
   - 克隆并执行环境配置仓库（environment-config）。
 
 - **FR-2.6 环境验证（菜单 7，本地权限）**
@@ -140,7 +141,7 @@
 ## 6. 运行环境与前置条件
 
 - 操作系统：Debian 或 Ubuntu。
-- 权限：`vps_deploy.sh`（由 `vps_init.sh` 模板生成）需以 root 运行；用户环境相关步骤在目标用户下执行。
+- 权限：`vps_deploy.sh`（由 `vps_init.sh` 模板生成）需以 root 运行；用户环境相关步骤（菜单 6）由**当前运行用户**执行并配置其自身环境。
 - 建议执行顺序：本地 `vps_generate.sh` 生成 `vps_deploy.sh` → copy/paste 到目标主机 → 运行并选择 profile → 菜单 1（首次初始化）→ 菜单 6（用户环境）→ 菜单 7（验证）。
 
 ## 7. 约束与已知事项
