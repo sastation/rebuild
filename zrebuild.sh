@@ -2743,13 +2743,19 @@ $( ${is_btrfs} && echo "    set btrfs_relative_path=n" )
 }
 EOF
 
-        # 获取 EFI 分区所在磁盘与分区号
-        local efi_dev efi_disk efi_part
+        # 获取 EFI 分区所在磁盘与分区号（读取 sysfs，兼容 Debian 12 util-linux 2.38 无 lsblk PARTN 列）
+        local efi_dev efi_dev_name efi_disk efi_part
         efi_dev="$(findmnt -no SOURCE -T "${efi_sub}" | grep '^/dev/' | head -n 1 || true)"
         [[ -n "${efi_dev}" ]] || die "无法定位 EFI 分区块设备。"
+        efi_dev="$(readlink -f "${efi_dev}" 2>/dev/null || printf '%s' "${efi_dev}")"
+        efi_dev_name="${efi_dev#/dev/}"
         efi_disk="$(lsblk -no PKNAME "${efi_dev}" | head -n 1 || true)"
-        efi_part="$(lsblk -no PARTN "${efi_dev}" | head -n 1 || true)"
-        [[ -n "${efi_disk}" && -n "${efi_part}" ]] || die "无法解析 EFI 磁盘/分区号: ${efi_dev}"
+        if [[ -r "/sys/class/block/${efi_dev_name}/partition" ]]; then
+            efi_part="$(cat "/sys/class/block/${efi_dev_name}/partition" 2>/dev/null || true)"
+        else
+            efi_part="$(grep -oE '[0-9]+$' <<< "${efi_dev_name}" || true)"
+        fi
+        [[ -n "${efi_disk}" && "${efi_part}" =~ ^[0-9]+$ ]] || die "无法解析 EFI 磁盘/分区号: ${efi_dev}"
 
         # 清理旧的同名条目后创建并设为 BootNext
         local old_idx
@@ -2771,7 +2777,9 @@ EOF
             --label "${EFI_LABEL}" \
             --loader "\\EFI\\${EFI_DIR_NAME}\\${FEDORA_GRUB_EFI_FILE}")" \
             || die "efibootmgr 创建启动项失败。"
-        new_id="$(grep -E '^Boot[0-9a-fA-F]{4}' <<< "${res}" | tail -n 1 \
+        new_id="$(grep -E '^Boot[0-9a-fA-F]{4}' <<< "${res}" \
+            | grep -E "[[:space:]]${EFI_LABEL}(\\b|$)" \
+            | tail -n 1 \
             | awk '{print $1}' | sed -e 's/^Boot//' -e 's/\*$//' || true)"
         [[ -n "${new_id}" ]] || die "无法解析新建的 UEFI BootNum。"
         efibootmgr --bootnext "${new_id}" >/dev/null || die "设置 BootNext=${new_id} 失败。"
