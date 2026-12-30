@@ -1377,8 +1377,10 @@ test_v4_conn() {
         esac
     fi
     probe_tcp "${DEF_V4_DNS1}" 443 && return 0
+    probe_tcp "${DEF_V4_DNS1}" 53 && return 0
     probe_tcp "${DEF_V4_DNS1}" 80 && return 0
     probe_tcp "${DEF_V4_DNS2}" 443 && return 0
+    probe_tcp "${DEF_V4_DNS2}" 53 && return 0
     probe_tcp "${DEF_V4_DNS2}" 80 && return 0
     return 1
 }
@@ -1393,8 +1395,10 @@ test_v6_conn() {
         esac
     fi
     probe_tcp "${DEF_V6_DNS1}" 443 && return 0
+    probe_tcp "${DEF_V6_DNS1}" 53 && return 0
     probe_tcp "${DEF_V6_DNS1}" 80 && return 0
     probe_tcp "${DEF_V6_DNS2}" 443 && return 0
+    probe_tcp "${DEF_V6_DNS2}" 53 && return 0
     probe_tcp "${DEF_V6_DNS2}" 80 && return 0
     return 1
 }
@@ -1416,12 +1420,20 @@ get_cur_v6_gw() {
 }
 
 flush_v4() {
-    ip -4 addr flush scope global dev "$1" 2>/dev/null || true
+    # BusyBox ip 不支持 addr flush scope global，直接按 -4 dev 清理即可
+    ip -4 addr flush dev "$1" 2>/dev/null || true
     ip -4 route flush dev "$1" 2>/dev/null || true
 }
 
 flush_v6() {
-    ip -6 addr flush scope global dev "$1" 2>/dev/null || true
+    # 仅删除非 fe80:: 全局 IPv6 地址，兼容 BusyBox ip 且保留 link-local
+    ip -6 -o addr show dev "$1" 2>/dev/null \
+        | awk '!/fe80:/ && !/FE80:/ {for(i=1;i<=NF;i++) if($i=="inet6") print $(i+1)}' \
+        | while IFS= read -r _a; do
+            if [ -n "${_a}" ]; then
+                ip -6 addr del "${_a}" dev "$1" 2>/dev/null || true
+            fi
+        done
     ip -6 route flush default dev "$1" 2>/dev/null || true
 }
 
@@ -1430,10 +1442,10 @@ apply_static_v4() {
     _addr="$2"
     _gw="$3"
     flush_v4 "${_dev}"
-    ip -4 addr add "${_addr}" dev "${_dev}" || return 1
+    ip -4 addr replace "${_addr}" dev "${_dev}" || return 1
     # 两步写法兼容 onlink /32 网关
-    ip -4 route add "${_gw}" dev "${_dev}" 2>/dev/null || true
-    ip -4 route add default via "${_gw}" dev "${_dev}" || return 1
+    ip -4 route replace "${_gw}" dev "${_dev}" 2>/dev/null || true
+    ip -4 route replace default via "${_gw}" dev "${_dev}" || return 1
     return 0
 }
 
@@ -1442,14 +1454,14 @@ apply_static_v6() {
     _addr="$2"
     _gw="$3"
     flush_v6 "${_dev}"
-    ip -6 addr add "${_addr}" dev "${_dev}" || return 1
+    ip -6 addr replace "${_addr}" dev "${_dev}" || return 1
     case "${_gw}" in
         fe80:*|FE80:*)
-            ip -6 route add default via "${_gw}" dev "${_dev}" || return 1
+            ip -6 route replace default via "${_gw}" dev "${_dev}" || return 1
             ;;
         *)
-            ip -6 route add "${_gw}" dev "${_dev}" 2>/dev/null || true
-            ip -6 route add default via "${_gw}" dev "${_dev}" || return 1
+            ip -6 route replace "${_gw}" dev "${_dev}" 2>/dev/null || true
+            ip -6 route replace default via "${_gw}" dev "${_dev}" || return 1
             ;;
     esac
     return 0
@@ -1526,14 +1538,14 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
         udhcpc -q -n -t 5 -T 3 -i "${ethx}" -s /usr/share/udhcpc/default.script >/dev/null 2>&1 || true
         cur_v4=$(get_cur_v4_addr "${ethx}")
         cur_v4_gw=$(get_cur_v4_gw "${ethx}")
-        if [ -n "${cur_v4}" ] && [ "${cur_v4%%/*}" = "${old_v4%%/*}" ] && test_v4_conn; then
-            log "DHCPv4 成功且 IP 一致: ${cur_v4} via ${cur_v4_gw}"
+        if [ -n "${cur_v4}" ] && [ -n "${cur_v4_gw}" ] && test_v4_conn; then
+            log "DHCPv4 连通成功: ${cur_v4} via ${cur_v4_gw}"
             mode4="dhcp"
             final_v4="${cur_v4}"
             final_v4_gw="${cur_v4_gw}"
             any_v4=1
         else
-            log "DHCPv4 未通过 (cur=${cur_v4:-无}, old=${old_v4})，回退静态 IPv4..."
+            log "DHCPv4 未通过 (cur=${cur_v4:-无}, gw=${cur_v4_gw:-无})，回退静态 IPv4..."
             if apply_static_v4 "${ethx}" "${old_v4}" "${old_v4_gw}" && test_v4_conn; then
                 log "静态 IPv4 连通成功: ${old_v4} via ${old_v4_gw}"
                 mode4="static"
@@ -1573,14 +1585,14 @@ while IFS='|' read -r mac old_v4 old_v4_gw old_v6 old_v6_gw; do
         done
         cur_v6=$(get_cur_v6_addr "${ethx}")
         cur_v6_gw=$(get_cur_v6_gw "${ethx}")
-        if [ -n "${cur_v6}" ] && [ "${cur_v6%%/*}" = "${old_v6%%/*}" ] && test_v6_conn; then
-            log "IPv6 动态配置成功且地址一致: ${cur_v6} via ${cur_v6_gw}"
+        if [ -n "${cur_v6}" ] && [ -n "${cur_v6_gw}" ] && test_v6_conn; then
+            log "IPv6 动态配置连通成功: ${cur_v6} via ${cur_v6_gw}"
             mode6="dhcp"
             final_v6="${cur_v6}"
             final_v6_gw="${cur_v6_gw}"
             any_v6=1
         else
-            log "IPv6 动态未通过 (cur=${cur_v6:-无}, old=${old_v6})，回退静态 IPv6..."
+            log "IPv6 动态未通过 (cur=${cur_v6:-无}, gw=${cur_v6_gw:-无})，回退静态 IPv6..."
             if apply_static_v6 "${ethx}" "${old_v6}" "${old_v6_gw}" && test_v6_conn; then
                 log "静态 IPv6 连通成功: ${old_v6} via ${old_v6_gw}"
                 mode6="static"
@@ -2038,6 +2050,13 @@ if [ "${mem_kb}" -lt 1048576 ]; then
     SWAP_CREATED=true
 fi
 
+# 清理 Alpine mdev 残留的旧宿主/旧 nbd/旧 installer 软链，按当前真实分区重建 /dev/disk/by-*
+# （防止 Ubuntu 26.04 dracut 扫描 /dev/disk/by-uuid 时把旧宿主 UUID 编进新 initrd）
+rm -rf /dev/disk/by-uuid /dev/disk/by-partuuid /dev/disk/by-label /dev/disk/by-partlabel
+if command -v mdev >/dev/null 2>&1; then
+    mdev -s 2>/dev/null || true
+fi
+
 # 挂载伪文件系统
 mount --bind /dev /os/dev
 mount --bind /dev/pts /os/dev/pts
@@ -2438,6 +2457,21 @@ if [ -d /dev/netconf ]; then
         _m6=$(cat "${_dir}/mode6" 2>/dev/null || echo "none")
         _a6=$(cat "${_dir}/addr6" 2>/dev/null || true)
         _g6=$(cat "${_dir}/gw6" 2>/dev/null || true)
+        if [ "${_m4}" = "none" ] && [ "${_m6}" = "none" ]; then
+            _ov4=$(cat "${_dir}/old_v4" 2>/dev/null || true)
+            _og4=$(cat "${_dir}/old_v4_gw" 2>/dev/null || true)
+            _ov6=$(cat "${_dir}/old_v6" 2>/dev/null || true)
+            _og6=$(cat "${_dir}/old_v6_gw" 2>/dev/null || true)
+            if [ -n "${_ov4}" ] && [ -n "${_og4}" ]; then
+                _m4="static"; _a4="${_ov4}"; _g4="${_og4}"
+            fi
+            if [ -n "${_ov6}" ] && [ -n "${_og6}" ]; then
+                _m6="static"; _a6="${_ov6}"; _g6="${_og6}"
+            fi
+            if [ "${_m4}" != "none" ] || [ "${_m6}" != "none" ]; then
+                warn "网卡 ${_mac} initrd 探测未记录有效模式，已回退使用原系统静态配置兜底。"
+            fi
+        fi
         write_netplan_iface "${_mac}" "${_m4}" "${_a4}" "${_g4}" "${_m6}" "${_a6}" "${_g6}"
         _wrote_np=1
     done
