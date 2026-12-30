@@ -146,6 +146,33 @@ Hostname() {
     echo "127.0.0.1       ${opt}" >> /etc/hosts
 }
 
+WriteSudoersLine() {
+    # 安全追加 sudoers 行：经临时文件 + visudo -cf 校验后原子替换（幂等）
+    local pattern="$1"
+    local line="$2"
+    if ! command -v visudo >/dev/null 2>&1; then
+        echo "ERROR: visudo not found (install sudo first)."
+        return 1
+    fi
+    if [[ -f "${SUDOERS_FILE}" ]] && grep -qE "${pattern}" "${SUDOERS_FILE}" 2>/dev/null; then
+        echo "Sudoers rule already present (${pattern}), skipping."
+        return 0
+    fi
+    local tmp
+    tmp="$(mktemp)"
+    if [[ -f "${SUDOERS_FILE}" ]]; then
+        cp -a "${SUDOERS_FILE}" "${tmp}"
+    fi
+    printf '%s\n' "${line}" >> "${tmp}"
+    chmod 0440 "${tmp}"
+    if ! visudo -cf "${tmp}" >/dev/null; then
+        echo "ERROR: visudo validation failed for '${line}', aborting without modifying ${SUDOERS_FILE}."
+        rm -f "${tmp}"
+        return 1
+    fi
+    mv -f "${tmp}" "${SUDOERS_FILE}"
+}
+
 User() {
     # 增加用户 ADMIN_USER，修改 root/ADMIN_USER 密码，修改 sudoers
     echo "=> Add user ${ADMIN_USER}, update root & ${ADMIN_USER} password"
@@ -158,8 +185,12 @@ User() {
     fi
 
     while true; do
-        read -s -p "Input new password: " newP && echo
-        read -s -p "Input password again: " secondP && echo
+        read -r -s -p "Input new password: " newP && echo
+        if [[ -z "${newP}" ]]; then
+            echo "Password cannot be empty!"
+            continue
+        fi
+        read -r -s -p "Input password again: " secondP && echo
 
         if [[ "${newP}" != "${secondP}" ]]; then
             echo "Not match!"
@@ -175,12 +206,7 @@ User() {
     echo "=> Add ${ADMIN_USER} into sudoers (${SUDOERS_FILE})"
     apt update 2>/dev/null || true
     apt install sudo -y
-    if [[ ! -f "${SUDOERS_FILE}" ]] || ! grep -q "^${ADMIN_USER}" "${SUDOERS_FILE}" 2>/dev/null; then
-        echo "${ADMIN_USER}   ALL=(ALL:ALL) NOPASSWD:ALL" >> "${SUDOERS_FILE}"
-        chmod 0440 "${SUDOERS_FILE}"
-    else
-        echo "${ADMIN_USER} already in sudoers, skipping."
-    fi
+    WriteSudoersLine "^${ADMIN_USER}[[:space:]]" "${ADMIN_USER}   ALL=(ALL:ALL) NOPASSWD:ALL" || return 1
 
     # 复制初始化脚本到 ADMIN_USER 目录
     cp /root/*.sh "${USER_HOME}/" 2>/dev/null || echo "No .sh files in /root to copy"
@@ -203,40 +229,94 @@ SSH() {
     echo "=> Setup ssh server"
     read -rsp $'Press enter to continue...\n'
 
-    SSHD_CONFIG="/etc/ssh/sshd_config"
-    DROPIN_DIR="/etc/ssh/sshd_config.d"
-    DROPIN_FILE="${DROPIN_DIR}/90-vps-init.conf"
+    local sshd_config="/etc/ssh/sshd_config"
+    local dropin_dir="/etc/ssh/sshd_config.d"
+    local dropin_file="${dropin_dir}/90-vps-init.conf"
+    local zrebuild_dropin="${dropin_dir}/99-zrebuild.conf"
 
-    echo "=> Write ${DROPIN_FILE}"
-    mkdir -p "${DROPIN_DIR}"
+    mkdir -p "${dropin_dir}"
 
+    # 备份原配置以便 sshd -t 校验失败时回滚
+    local had_dropin=false bak_dropin="" bak_sshd="" had_zrebuild=false bak_zrebuild=""
+    if [[ -f "${dropin_file}" ]]; then
+        had_dropin=true
+        bak_dropin="$(mktemp)"
+        cp -a "${dropin_file}" "${bak_dropin}"
+    fi
+    bak_sshd="$(mktemp)"
+    cp -a "${sshd_config}" "${bak_sshd}"
+    if [[ -f "${zrebuild_dropin}" ]]; then
+        had_zrebuild=true
+        bak_zrebuild="$(mktemp)"
+        cp -a "${zrebuild_dropin}" "${bak_zrebuild}"
+    fi
+
+    echo "=> Write ${dropin_file}"
     # 写入 drop-in 配置
     {
         echo "# Managed by vps_init.sh"
         echo "PermitRootLogin prohibit-password"
         echo "UseDNS no"
         echo "#GatewayPorts yes"
-    } > "${DROPIN_FILE}"
+    } > "${dropin_file}"
 
-    # 修改 sshd 的监听端口
-    read -p "=> Setup ssh server => Change port to ${SSH_PORT}? === (y/No) " opt
-    case "${opt}" in
-        y|yes)
-            # 注释掉 sshd_config 中的 Port 行，避免双端口监听
-            sed -i 's/^Port /#Port /' "${SSHD_CONFIG}"
-            echo "Port ${SSH_PORT}" >> "${DROPIN_FILE}"
-            ;;
-    esac
-
-    # 确保 sshd_config 包含 Include 指令
-    if ! grep -qF "Include ${DROPIN_DIR}/*.conf" "${SSHD_CONFIG}" 2>/dev/null; then
-        {
-            echo ""
-            echo "Include ${DROPIN_DIR}/*.conf"
-        } >> "${SSHD_CONFIG}"
+    # 修改 sshd 的监听端口（先校验端口合法性，并注释旧 Port 避免双端口累加）
+    if [[ -n "${SSH_PORT}" ]]; then
+        if [[ "${SSH_PORT}" =~ ^[0-9]+$ ]] && (( 10#${SSH_PORT} >= 1 && 10#${SSH_PORT} <= 65535 )); then
+            read -rp "=> Setup ssh server => Change port to ${SSH_PORT}? === (y/No) " opt
+            case "${opt}" in
+                y|yes)
+                    sed -i 's/^Port /#Port /' "${sshd_config}"
+                    if [[ -f "${zrebuild_dropin}" ]]; then
+                        sed -i 's/^Port /#Port /' "${zrebuild_dropin}"
+                    fi
+                    echo "Port ${SSH_PORT}" >> "${dropin_file}"
+                    ;;
+            esac
+        else
+            echo "WARNING: Invalid SSH_PORT '${SSH_PORT}', skipping port change."
+        fi
     fi
 
-    service ssh restart
+    # 确保 sshd_config 包含 Include 指令（插入顶部保证 drop-in 优先于主配置）
+    if ! grep -qF "Include ${dropin_dir}/*.conf" "${sshd_config}" 2>/dev/null; then
+        local tmp_sshd
+        tmp_sshd="$(mktemp)"
+        {
+            echo "Include ${dropin_dir}/*.conf"
+            echo ""
+            cat "${sshd_config}"
+        } > "${tmp_sshd}"
+        cat "${tmp_sshd}" > "${sshd_config}"
+        rm -f "${tmp_sshd}"
+    fi
+
+    # 重启前强制 sshd -t 校验，失败自动回滚不重启
+    mkdir -p /run/sshd
+    chmod 0755 /run/sshd
+    if ! sshd -t; then
+        echo "ERROR: sshd configuration test failed! Rolling back changes."
+        if ${had_dropin}; then
+            cp -a "${bak_dropin}" "${dropin_file}"
+        else
+            rm -f "${dropin_file}"
+        fi
+        cp -a "${bak_sshd}" "${sshd_config}"
+        if ${had_zrebuild}; then
+            cp -a "${bak_zrebuild}" "${zrebuild_dropin}"
+        fi
+        rm -f "${bak_dropin}" "${bak_sshd}" "${bak_zrebuild}"
+        return 1
+    fi
+    rm -f "${bak_dropin}" "${bak_sshd}" "${bak_zrebuild}"
+
+    # 兼容原生 Ubuntu 24.04/26.04 的 ssh.socket 激活模式，切回 ssh.service 确保自定义端口生效
+    if systemctl is-enabled ssh.socket &>/dev/null || systemctl is-active ssh.socket &>/dev/null; then
+        systemctl disable --now ssh.socket
+        systemctl enable ssh.service
+    fi
+
+    systemctl restart ssh 2>/dev/null || systemctl restart sshd 2>/dev/null || service ssh restart
 }
 
 Update() {
@@ -256,6 +336,9 @@ Update() {
 
 Enable_RC_Local() {
     # 开启 rc.local 服务
+    # 现代 Debian/Ubuntu 的 rc-local.service 为 static 单元（无 [Install] 段），
+    # 只要 /etc/rc.local 具备可执行权限，systemd-rc-local-generator 会在开机时
+    # 自动将其挂载到 multi-user.target，无需也不能执行 systemctl enable rc-local。
     if [[ -f /etc/rc.local ]]; then
         echo "/etc/rc.local already exists, skipping."
         return
@@ -265,7 +348,7 @@ Enable_RC_Local() {
 sleep 1
 EOF
     chmod +x /etc/rc.local
-    systemctl enable rc-local
+    systemctl daemon-reload
     systemctl start rc-local
 }
 
@@ -296,23 +379,24 @@ Disable_Resolve() {
 }
 
 Set_Journal() {
-    # 设置日志大小
-    fs="/etc/systemd/journald.conf"
-    sed -i "s/^#\{0,1\}SystemMaxUse=.*/SystemMaxUse=${JOURNAL_MAX_SIZE}/g" "${fs}"
-    sed -i "s/^#\{0,1\}MaxRetentionSec=.*/MaxRetentionSec=7d/g" "${fs}"
+    # 通过 drop-in 设置日志上限与保留期（幂等，不修改主配置文件）
+    local dropin_dir="/etc/systemd/journald.conf.d"
+    local dropin_file="${dropin_dir}/90-vps-journal.conf"
+    mkdir -p "${dropin_dir}"
+    cat > "${dropin_file}" << EOF
+[Journal]
+SystemMaxUse=${JOURNAL_MAX_SIZE}
+MaxRetentionSec=7d
+EOF
     systemctl restart systemd-journald
 
     journalctl --disk-usage
 }
 
 Modify_Sudoers() {
-    # 在 sudoers.d 中添加选项：继承代理环境、设置超时时间（幂等）
-    grep -q "Defaults timestamp_timeout=30" "${SUDOERS_FILE}" 2>/dev/null \
-        && echo "Defaults already set, skipping." \
-        || echo "Defaults timestamp_timeout=30" >> "${SUDOERS_FILE}"
-    grep -q "Defaults env_keep=" "${SUDOERS_FILE}" 2>/dev/null \
-        && echo "Defaults env_keep already set, skipping." \
-        || echo "Defaults env_keep=\"http_proxy https_proxy HTTP_PROXY HTTPS_PROXY\"" >> "${SUDOERS_FILE}"
+    # 在 sudoers.d 中添加选项：继承代理环境、设置超时时间（幂等 + visudo 校验）
+    WriteSudoersLine "Defaults timestamp_timeout=30" "Defaults timestamp_timeout=30" || return 1
+    WriteSudoersLine "Defaults env_keep=" 'Defaults env_keep="http_proxy https_proxy HTTP_PROXY HTTPS_PROXY"' || return 1
     chmod 0440 "${SUDOERS_FILE}"
     echo "=> Updated ${SUDOERS_FILE}"
 }
@@ -430,6 +514,11 @@ Docker() {
 }
 
 SetupUserEnv() {
+    # 防止 root 误跑把用户配置写入 /root
+    if [[ "${ID}" -eq 0 ]]; then
+        echo "ERROR: Please run option 6 as '${ADMIN_USER}', not root."
+        return 1
+    fi
     # 对用户 ADMIN_USER 的环境进行配置
     echo "=> Setup ${ADMIN_USER} env"
 
@@ -489,17 +578,34 @@ Verify() {
 F2B() {
     # 防暴力破解登录：fail2ban 保护 SSH，通过 UFW 执行封禁
     echo "=> Setup fail2ban (SSH brute-force protection)"
+    if ! command -v ufw >/dev/null 2>&1 || ! ufw status 2>/dev/null | grep -q '^Status: active'; then
+        echo "ERROR: UFW is not installed or not active. Please run UFW setup first (banaction = ufw)."
+        return 1
+    fi
     apt -y install fail2ban
 
     local jail_dir="/etc/fail2ban/jail.d"
     local jail_file="${jail_dir}/90-vps-sshd.local"
-    local ssh_port="${SSH_PORT:-22}"
+    local f2b_dir="/etc/fail2ban/fail2ban.d"
+    local ipv6_file="${f2b_dir}/90-vps-ipv6.local"
+
+    # 优先读取 sshd 实际监听端口，兜底使用 SSH_PORT
+    local detected_ports ssh_port
+    detected_ports="$(sshd -T 2>/dev/null | awk '/^port / {print $2}' | sort -nu | paste -sd, - || true)"
+    ssh_port="${detected_ports:-${SSH_PORT:-22}}"
 
     # 组装 ignoreip：本地 + 受信 IP
     local ignore="127.0.0.1/8 ::1"
     if [[ ${#TRUSTED_IPS[@]} -gt 0 ]]; then
         ignore="${ignore} ${TRUSTED_IPS[*]}"
     fi
+
+    # allowipv6 属于 fail2ban.d 的 [Definition] 段，而非 jail.d
+    mkdir -p "${f2b_dir}"
+    cat > "${ipv6_file}" << 'EOF'
+[Definition]
+allowipv6 = auto
+EOF
 
     mkdir -p "${jail_dir}"
     # 覆盖式写入，保证幂等
@@ -508,9 +614,6 @@ F2B() {
 backend  = systemd
 banaction = ufw
 ignoreip = ${ignore}
-
-[Definition]
-allowipv6 = auto
 
 [sshd]
 enabled  = true
@@ -522,7 +625,7 @@ EOF
 
     systemctl enable --now fail2ban
     systemctl reload fail2ban 2>/dev/null || systemctl restart fail2ban
-    echo "=> fail2ban configured (${jail_file})"
+    echo "=> fail2ban configured (${jail_file}, port=${ssh_port})"
     fail2ban-client status sshd 2>/dev/null || true
 }
 
@@ -598,12 +701,18 @@ while [[ "${MAX}" -gt 0 ]]; do
         case "${opt}" in y|yes) F2B ;; esac
         ;;
     2)
+        Root
+        OS
         Docker
         ;;
     3)
+        Root
+        OS
         Hostname
         ;;
     4)
+        Root
+        OS
         read -p "=== Enable rc.local? === (y/No) " opt
         case "${opt}" in y|yes) Enable_RC_Local ;; esac
 
