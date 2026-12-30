@@ -1899,7 +1899,7 @@ curl -fSL --retry 3 --connect-timeout 20 -o /installer/os.qcow2 "${img_url}" \
 
 # 连接 qcow2 并动态探测镜像内分区
 info "正在挂载 qcow2 镜像..."
-modprobe nbd max_part=16 || die "加载 nbd 内核模块失败。"
+modprobe nbd max_part=63 || die "加载 nbd 内核模块失败。"
 qemu-nbd -c /dev/nbd0 /installer/os.qcow2 || die "qemu-nbd 连接失败。"
 sleep 1
 partprobe /dev/nbd0 2>/dev/null || true
@@ -1923,9 +1923,9 @@ for _p in /dev/nbd0p*; do
     if mount -o ro "${_p}" /nbd-test 2>/dev/null; then
         if [ -f /nbd-test/etc/os-release ]; then
             os_part="${_p}"
-        fi
-        # 仅当分区顶层直接含有内核/initrd 时视作独立 /boot 分区
-        if ls /nbd-test/vmlinuz* /nbd-test/initrd* /nbd-test/initramfs* >/dev/null 2>&1; then
+        elif find /nbd-test -maxdepth 1 \( -type f -o -type l \) \
+            \( -name 'vmlinuz*' -o -name 'initrd*' -o -name 'initramfs*' \) 2>/dev/null | grep -q .; then
+            # 仅当非根分区顶层含有内核或 initrd 时视作独立 /boot 分区
             boot_part="${_p}"
         fi
         if find /nbd-test -type f -ipath '/nbd-test/EFI/*.efi' 2>/dev/null | grep -q .; then
@@ -2170,7 +2170,8 @@ if [ "${distro}" = "debian" ]; then
     ${IS_EFI} && _grub_pkg="grub-efi-${deb_arch} efibootmgr dosfstools"
     # shellcheck disable=SC2086
     chroot_apt install -y openssh-server systemd-timesyncd netplan.io "linux-image-${deb_arch}" ${_grub_pkg}
-    chroot /os apt-mark manual netplan.io >/dev/null 2>&1 || true
+    # shellcheck disable=SC2086
+    chroot /os apt-mark manual openssh-server systemd-timesyncd netplan.io "linux-image-${deb_arch}" ${_grub_pkg} >/dev/null 2>&1 || true
 
     # 清除多余 cloud 内核
     chroot_apt autoremove --purge -y
@@ -2199,30 +2200,39 @@ else
     [ "${is_virt:-false}" = "true" ] && _u_flavor="virtual"
     info "选择 Ubuntu 内核风味: linux-image-${_u_flavor}"
     chroot_apt install -y "linux-image-${_u_flavor}"
+    # 显式标回 manual，避免已安装且升级的 auto 内核包被后续 autoremove 误删
+    chroot /os apt-mark manual "linux-image-${_u_flavor}" >/dev/null 2>&1 || true
 
     # 确保 ssh 与 netplan 存在
     chroot_apt install -y openssh-server netplan.io
+    chroot /os apt-mark manual openssh-server netplan.io >/dev/null 2>&1 || true
 
     # 安装当前固件架构 GRUB 并精准清理另一架构多余包（避免 apt-get 正则通配符漏删）
     if ${IS_EFI}; then
         chroot_apt install -y "grub-efi-${deb_arch}" efibootmgr dosfstools
+        chroot /os apt-mark manual "grub-efi-${deb_arch}" efibootmgr dosfstools >/dev/null 2>&1 || true
         # shellcheck disable=SC2016
         _extra_grub=$(chroot /os dpkg-query -W -f='${Status}\t${Package}\n' 'grub-pc' 'grub-pc-bin' 2>/dev/null \
-            | awk -F'\t' '$1 ~ /(installed|config-files)$/ {print $2}' || true)
+            | awk -F'\t' '$1 ~ / (installed|config-files)$/ {print $2}' || true)
     else
         chroot_apt install -y grub-pc
+        chroot /os apt-mark manual grub-pc >/dev/null 2>&1 || true
         # shellcheck disable=SC2016
         _extra_grub=$(chroot /os dpkg-query -W -f='${Status}\t${Package}\n' 'grub-efi-*' 'shim*' 2>/dev/null \
-            | awk -F'\t' '$1 ~ /(installed|config-files)$/ {print $2}' || true)
+            | awk -F'\t' '$1 ~ / (installed|config-files)$/ {print $2}' || true)
     fi
     if [ -n "${_extra_grub}" ]; then
         # shellcheck disable=SC2086
-        chroot_apt purge -y ${_extra_grub}
+        chroot_apt purge -y --allow-remove-essential ${_extra_grub}
     fi
 
-    # 清除 cloud-init
-    if chroot /os dpkg -l cloud-init >/dev/null 2>&1; then
-        chroot_apt purge -y cloud-init || true
+    # 清除 cloud-init（含 Ubuntu 25.04+ 拆分的 cloud-init-base）
+    # shellcheck disable=SC2016
+    _ci_pkgs=$(chroot /os dpkg-query -W -f='${Status}\t${Package}\n' 'cloud-init' 'cloud-init-base' 2>/dev/null \
+        | awk -F'\t' '$1 ~ / (installed|config-files)$/ {print $2}' || true)
+    if [ -n "${_ci_pkgs}" ]; then
+        # shellcheck disable=SC2086
+        chroot_apt purge -y ${_ci_pkgs} || true
     fi
     rm -rf /os/etc/cloud /os/var/lib/cloud
     chroot_apt autoremove --purge -y
@@ -2495,6 +2505,18 @@ else
 fi
 
 chroot /os update-grub
+
+# 引导完整性硬校验：确保内核、initrd 与 grub.cfg Linux 启动项均存在后再放行重启
+if ! find /os/boot -maxdepth 1 \( -type f -o -type l \) -name 'vmlinuz*' 2>/dev/null | grep -q .; then
+    die "引导校验失败：/os/boot 下未检测到内核文件 (vmlinuz*)，已中止重启，请通过应急 SSH 排查 /var/log/zrebuild.log。"
+fi
+if ! find /os/boot -maxdepth 1 \( -type f -o -type l \) \( -name 'initrd*' -o -name 'initramfs*' \) 2>/dev/null | grep -q .; then
+    die "引导校验失败：/os/boot 下未检测到初始内存盘 (initrd*/initramfs*)，已中止重启，请通过应急 SSH 排查 /var/log/zrebuild.log。"
+fi
+if ! grep -qE '^[[:space:]]*menuentry[[:space:]]' /os/boot/grub/grub.cfg 2>/dev/null \
+    || ! grep -qE '^[[:space:]]*linux(efi)?[[:space:]]+/' /os/boot/grub/grub.cfg 2>/dev/null; then
+    die "引导校验失败：/os/boot/grub/grub.cfg 缺失或不含有效 Linux 启动项，已中止重启，请通过应急 SSH 排查 /var/log/zrebuild.log。"
+fi
 
 # 清理临时 swapfile
 if ${SWAP_CREATED} && [ -f /os/swapfile ]; then
