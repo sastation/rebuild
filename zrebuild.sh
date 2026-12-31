@@ -913,12 +913,32 @@ collect_netconf() {
 # 区域检测、动态版本与镜像 URL 解析 + 预探测
 # ============================================================
 detect_region() {
-    if curl -fsSL --connect-timeout 5 --max-time 10 "http://www.cloudflare.com/cdn-cgi/trace" 2>/dev/null | grep -qx 'loc=CN'; then
+    local host loc="" hit_host=""
+    for host in www.qualcomm.cn www.visa.com.cn www.cloudflare.com; do
+        loc="$(curl -fsSL --connect-timeout 5 --max-time 10 "http://${host}/cdn-cgi/trace" 2>/dev/null \
+            | awk -F= '$1 == "loc" {gsub("\r", "", $2); print $2; exit}' || true)"
+        if [[ "${loc}" =~ ^[A-Za-z]{2}$ ]]; then
+            hit_host="${host}"
+            break
+        fi
+        loc=""
+    done
+
+    if [[ -z "${loc}" ]]; then
+        if [[ -n "${MIRROR}" ]]; then
+            IS_IN_CHINA=false
+            warn "区域探测端点（qualcomm.cn / visa.com.cn / cloudflare.com）均不可达，已按 --mirror ${MIRROR} 继续（IS_IN_CHINA=false）。"
+            return 0
+        fi
+        die "无法探测网络区域（www.qualcomm.cn / www.visa.com.cn / www.cloudflare.com 均不可达），请检查网络连通性，或通过 --proxy / --mirror 指定通道。"
+    fi
+
+    if [[ "${loc^^}" == "CN" ]]; then
         IS_IN_CHINA=true
     else
         IS_IN_CHINA=false
     fi
-    info "中国大陆网络检测: ${IS_IN_CHINA}"
+    info "中国大陆网络检测: ${IS_IN_CHINA} (loc=${loc^^}, via ${hit_host})"
 }
 
 effective_mirror() {
