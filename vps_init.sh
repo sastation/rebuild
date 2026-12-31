@@ -332,16 +332,21 @@ SSH() {
 }
 
 Update() {
-    # 更新系统及安装必要的应用（非交互，保留 net-tools）
+    # 更新系统及安装必要的应用（非交互，不装推荐依赖，保留 net-tools）
     echo "=> Update system & install necessary packages"
-    DEBIAN_FRONTEND=noninteractive apt -y update
-    DEBIAN_FRONTEND=noninteractive apt -y upgrade
+    DEBIAN_FRONTEND=noninteractive apt-get update
+    DEBIAN_FRONTEND=noninteractive apt-get upgrade -y
 
-    DEBIAN_FRONTEND=noninteractive apt -y install sudo wget curl traceroute nmap whois git tmux htop
-    DEBIAN_FRONTEND=noninteractive apt -y install mtr-tiny dnsutils hping3
-    DEBIAN_FRONTEND=noninteractive apt -y install net-tools rsync psmisc tree cron
-    DEBIAN_FRONTEND=noninteractive apt -y install screen zsh vim bc jq mosh file
-    DEBIAN_FRONTEND=noninteractive apt -y install systemd-timesyncd
+    local -a pkgs=(
+        # 基础系统与权限
+        sudo ca-certificates cron systemd-timesyncd
+        # 网络与排障
+        wget curl traceroute nmap whois mtr-tiny dnsutils net-tools lsof
+        # 终端、编辑器与效率工具
+        git tmux screen zsh vim htop rsync psmisc tree bc jq mosh file unzip
+    )
+    DEBIAN_FRONTEND=noninteractive apt-get install -y --no-install-recommends "${pkgs[@]}"
+
     timedatectl set-ntp true
     systemctl restart systemd-timesyncd
 }
