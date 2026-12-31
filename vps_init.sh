@@ -338,7 +338,7 @@ Update() {
     DEBIAN_FRONTEND=noninteractive apt -y upgrade
 
     DEBIAN_FRONTEND=noninteractive apt -y install sudo wget curl traceroute nmap whois git tmux htop
-    DEBIAN_FRONTEND=noninteractive apt -y install mtr dnsutils hping3
+    DEBIAN_FRONTEND=noninteractive apt -y install mtr-tiny dnsutils hping3
     DEBIAN_FRONTEND=noninteractive apt -y install net-tools rsync psmisc tree cron
     DEBIAN_FRONTEND=noninteractive apt -y install screen zsh vim bc jq mosh file
     DEBIAN_FRONTEND=noninteractive apt -y install systemd-timesyncd
