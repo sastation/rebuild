@@ -339,7 +339,7 @@ Update() {
 
     local -a pkgs=(
         # 基础系统与权限
-        sudo ca-certificates cron systemd-timesyncd
+        sudo ca-certificates cron systemd-timesyncd iputils-ping
         # 网络与排障
         wget curl traceroute nmap whois mtr-tiny dnsutils net-tools lsof
         # 终端、编辑器与效率工具
