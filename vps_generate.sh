@@ -45,6 +45,9 @@ GIT_NAME=""
 GIT_EMAIL=""
 SSH_AUTHORIZED_KEYS=()
 TRUSTED_IPS=()
+F2B_MAXRETRY=""
+F2B_FINDTIME=""
+F2B_BANTIME=""
 
 # 单个 profile 录入缓冲
 P_AREA="VPS"
@@ -151,6 +154,7 @@ collect_common() {
     GIT_NAME=""; GIT_EMAIL=""; TIMEZONE=""; JOURNAL_MAX_SIZE=""
     DNS_PRIMARY=""; DNS_SECONDARY=""
     SSH_AUTHORIZED_KEYS=(); TRUSTED_IPS=()
+    F2B_MAXRETRY=""; F2B_FINDTIME=""; F2B_BANTIME=""
     read_val TIMEZONE "时区" "Asia/Shanghai"
     read_val DNS_PRIMARY "DNS 主" "1.1.1.1"
     read_val DNS_SECONDARY "DNS 备" "8.8.4.4"
@@ -159,6 +163,9 @@ collect_common() {
     read_val GIT_EMAIL "Git 邮箱" ""
     read_array SSH_AUTHORIZED_KEYS "SSH 公钥"
     read_array TRUSTED_IPS "fail2ban 信任 IP"
+    read_val F2B_MAXRETRY "fail2ban maxretry" "5"
+    read_val F2B_FINDTIME "fail2ban findtime" "10m"
+    read_val F2B_BANTIME "fail2ban bantime" "1h"
 }
 
 collect_profile() {
@@ -202,6 +209,9 @@ EOF
         if [[ ${#TRUSTED_IPS[@]} -gt 0 ]]; then
             emit_array TRUSTED_IPS "${TRUSTED_IPS[@]}"
         fi
+        emit_scalar F2B_MAXRETRY "${F2B_MAXRETRY}"
+        emit_scalar F2B_FINDTIME "${F2B_FINDTIME}"
+        emit_scalar F2B_BANTIME "${F2B_BANTIME}"
         echo "    :"
         echo "}"
         echo ""
