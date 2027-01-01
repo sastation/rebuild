@@ -495,7 +495,9 @@ net.netfilter.nf_conntrack_tcp_timeout_fin_wait = 30
 EOF
     fi
 
-    sysctl -p /etc/sysctl.d/90-vps-bbr.conf
+    if ! sysctl -p /etc/sysctl.d/90-vps-bbr.conf; then
+        echo "WARNING: Some sysctl parameters failed to apply (check kernel support for BBR/nf_conntrack); continuing."
+    fi
 }
 
 Docker_Proxy() {
