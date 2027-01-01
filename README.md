@@ -129,7 +129,7 @@ cp vps_config.sh.example vps_config.sh   # 编辑填入真实值
 | 选项 | 功能 | 包含子步骤 |
 |---|---|---|
 | 1. First-time system setup | 完整系统初始化 | User → SSH → Update → UFW → TZ → BBR → fail2ban |
-| 2. Install Docker | 安装 Docker 并 pull 常用镜像 | 可选配置代理 |
+| 2. Install Docker | 安装 Docker（可选拉取常用镜像，默认 alpine） | 可选配置代理 |
 | 3. Change hostname | 修改服务器主机名 | |
 | 4. Adjust system services | 系统服务调优 | rc.local / systemd-resolved / Journal 日志 / sudoers / ping 权限 |
 | 5. Setup fail2ban | 防暴力破解登录（SSH，经 UFW 封禁） | 复用 TRUSTED_IPS 作 ignoreip 白名单 |
@@ -168,3 +168,4 @@ cp vps_config.sh.example vps_config.sh   # 编辑填入真实值
 - 公共库中的 `vps_init.sh` 使用占位符，不含真实个人信息
 - `vps_config.sh`、`vps_deploy.sh` 含真实值，已加入 `.gitignore`，请勿上传公共库
 - fail2ban 复用 `TRUSTED_IPS` 作为 `ignoreip`，避免误封受信 IP
+- 菜单 2（Install Docker）通过 `curl | sh` 执行 `get.docker.com` 脚本，菜单 6（Setup environment）会克隆并执行 `sastation/environment-config` 的 `run.sh`；两者均以 root 身份运行外部代码，请确认来源可信后再执行

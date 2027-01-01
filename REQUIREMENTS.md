@@ -77,7 +77,7 @@
 - **FR-2.2 安装 Docker（菜单 2）**
   - 通过官方脚本安装 Docker，将 `ADMIN_USER` 加入 docker 组。
   - Family 环境可选为 Docker 配置代理（`docker.service.d/http-proxy.conf`）。
-  - 预拉取常用镜像（smokeping、ubuntu、alpine）。
+  - 可选预拉取常用镜像（当前默认拉取 alpine，其他如 smokeping、ubuntu 需按需启用）。
 
 - **FR-2.3 修改主机名（菜单 3）**
   - 交互输入新主机名，更新 `hostname`、`/etc/hostname`、`/etc/hosts` 并调用 `hostnamectl`。
