@@ -73,10 +73,14 @@ tune2fs -m 1 $FS
 git clone ssh://git@git.lan:/home/git/tools
 ```
 
-## 设置默认 PATH
+## 设置默认 PATH（Debian）
 
 ```bash
-echo "PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin" >> /etc/environment
+# drop-in 方式, debian 13 中可用
+echo "PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin" > /etc/profile.d/90-vps-path.sh
+
+# 传统方式，debian 13 中失效
+echo "PATH=/usr/local/bin:/usr/bin:/bin:/usr/local/sbin:/usr/sbin:/sbin" >> /etc/environment
 ```
 
 
