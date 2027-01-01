@@ -1,4 +1,5 @@
 #!/bin/bash
+# [已废弃] 仅供历史参考，不代表当前方案；新环境请使用 zrebuild.sh / vps_init.sh。
 
 # 确保脚本以 root 权限运行
 if [ "$EUID" -ne 0 ]; then

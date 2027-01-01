@@ -78,7 +78,7 @@ sudo ./zrebuild.sh reset
 | `vps_config.sh.example` | 配置源示例（复制为 `vps_config.sh` 填入真实值） | 公开 |
 | `vps_config.sh` | 私有配置源：`common` + 多 profile 真实值 | `.gitignore` |
 | `vps_deploy.sh` | 生成的单文件部署脚本（内嵌全部 profile） | `.gitignore` |
-| `vps_netplan.sh` | 网络管理从 ifupdown 切换为 netplan | 公开 |
+| `vps_netplan.sh` | 已废弃，仅作参考记录（网络管理从 ifupdown 切换为 netplan） | 公开 |
 
 ### Profile 说明
 
