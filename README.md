@@ -12,6 +12,7 @@
   - **Debian 标准内核**：统一安装 `linux-image-<amd64|arm64>`，避免 `cloud` 内核在 VMware / 物理机 / ARM 上掉驱动或黑屏。
   - **区域分流、APT 源解耦与临时代理**：国内装机期底座/云镜像默认 `mirror.nju.edu.cn`，且 `chroot` 装包临时加速后自动还原为官方源；如需国内日常 APT 源，可通过 `--apt-mirror <简写|主机名>` 切换；`--proxy` 全链路透传（含 Alpine `modloop` 与 `chroot` `apt`），装机完成后不在新系统持久化。
   - **默认 Swapfile**：装完自动使用 `dd` 创建 `256MB` `/swapfile`（权限 `600`）并写入 `/etc/fstab`，支持 `--swap <MB>` 调整大小或 `--swap 0` 关闭。
+  - **传输安全说明**：当前不对下载的 Alpine 底座与 Cloud Image 做哈希/签名校验，完整性依赖 HTTPS 传输；Alpine 镜像站 HTTPS 不可用时会自动降级 HTTP 并显式告警。如需强校验请使用 `--img` 并自行核对。
   - **与 `vps_init.sh` 无缝衔接**：精准清理 Ubuntu 反向固件架构 GRUB/shim、`60-cloudimg-settings.conf` 与 `cloud-init`/`cloud-init-base`，SSH 配置写入低优先级 `/etc/ssh/sshd_config.d/99-zrebuild.conf`（默认 22 端口不写 `Port` 行），并禁用 `ssh.socket` 切回 `ssh.service`。
   - **引导安全与可观测**：`chroot` 前刷新 `/dev/disk/by-*` 软链、按新分区重建 `initramfs`（兼容 `dracut` / `initramfs-tools`），重启前强制校验内核、`initrd` 与 `grub.cfg` 启动项；实时双写进度至 `/dev/console` 与 `/var/log/zrebuild.log`；支持 `--hold 1`（仅进 Alpine 应急 SSH 不动盘）与 `--hold 2`（装完保留 `/os` 不自动重启）。
 

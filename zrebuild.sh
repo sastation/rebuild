@@ -915,7 +915,7 @@ collect_netconf() {
 detect_region() {
     local host loc="" hit_host=""
     for host in www.qualcomm.cn www.visa.com.cn www.cloudflare.com; do
-        loc="$(curl -fsSL --connect-timeout 5 --max-time 10 "http://${host}/cdn-cgi/trace" 2>/dev/null \
+        loc="$(curl -fsSL --connect-timeout 5 --max-time 10 "https://${host}/cdn-cgi/trace" 2>/dev/null \
             | awk -F= '$1 == "loc" {gsub("\r", "", $2); print $2; exit}' || true)"
         if [[ "${loc}" =~ ^[A-Za-z]{2}$ ]]; then
             hit_host="${host}"
@@ -991,34 +991,42 @@ resolve_alpine() {
     local flavour
     ${IS_VIRT} && flavour="virt" || flavour="lts"
 
-    local -a base_urls=()
+    local -a hosts=()
     if [[ -n "${MIRROR}" ]]; then
-        base_urls+=("http://${MIRROR}/alpine")
+        hosts+=("${MIRROR}")
         if ${IS_IN_CHINA}; then
             if [[ "${MIRROR}" != "${DEFAULT_CN_MIRROR}" ]]; then
-                base_urls+=("http://${DEFAULT_CN_MIRROR}/alpine")
+                hosts+=("${DEFAULT_CN_MIRROR}")
             fi
         else
-            base_urls+=("http://dl-cdn.alpinelinux.org/alpine")
+            hosts+=("dl-cdn.alpinelinux.org")
         fi
     elif ${IS_IN_CHINA}; then
-        base_urls+=("http://${DEFAULT_CN_MIRROR}/alpine")
+        hosts+=("${DEFAULT_CN_MIRROR}")
     else
-        base_urls+=("http://dl-cdn.alpinelinux.org/alpine")
+        hosts+=("dl-cdn.alpinelinux.org")
     fi
 
-    local base_url
-    for base_url in "${base_urls[@]}"; do
-        if try_alpine_base "${base_url}" "${flavour}"; then
-            if [[ -n "${MIRROR}" && "${base_url}" != "http://${MIRROR}/alpine" ]]; then
-                warn "镜像站 ${MIRROR} 的 Alpine 底座/APK 仓库不完整或被拦截，Alpine 临时底座已自动回退至 ${base_url}（目标 Cloud Image 与新系统 APT 源仍使用 ${MIRROR}）"
+    local -a tried_urls=()
+    local host scheme base_url
+    for host in "${hosts[@]}"; do
+        for scheme in https http; do
+            base_url="${scheme}://${host}/alpine"
+            tried_urls+=("${base_url}")
+            if [[ "${scheme}" == "http" ]]; then
+                warn "HTTPS 访问 ${host} 失败，降级为 HTTP（无传输加密）: ${base_url}"
             fi
-            info "Alpine 底座: v${ALPINE_VER} (${flavour}) -> ${ALPINE_BOOT_MIRROR}"
-            return 0
-        fi
+            if try_alpine_base "${base_url}" "${flavour}"; then
+                if [[ -n "${MIRROR}" && "${host}" != "${MIRROR}" ]]; then
+                    warn "镜像站 ${MIRROR} 的 Alpine 底座/APK 仓库不完整或被拦截，Alpine 临时底座已自动回退至 ${base_url}（目标 Cloud Image 与新系统 APT 源仍使用 ${MIRROR}）"
+                fi
+                info "Alpine 底座: v${ALPINE_VER} (${flavour}) -> ${ALPINE_BOOT_MIRROR}"
+                return 0
+            fi
+        done
     done
 
-    die "无法找到可用的 Alpine 底座镜像（已尝试: ${base_urls[*]}）"
+    die "无法找到可用的 Alpine 底座镜像（已尝试: ${tried_urls[*]}）"
 }
 
 resolve_debian() {
